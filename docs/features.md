@@ -8,6 +8,7 @@ O horash faz triagem local de arquivos em lote no Windows:
 
 - **Hash SHA-256 local** — `WebCrypto` abaixo de 50 MiB; `js-sha256` em streaming de 4 MiB acima disso. O arquivo não é enviado ao VT.
 - **Consulta ao VirusTotal por hash** — automática até 650 MiB. Com API key usa a API oficial e mostra `X / N` + logs por engine; sem key usa Playwright no site do VT.
+- **Logs por engine** — lista todos os motivos de detecção disponíveis. Se o resumo do VT divergir dos detalhes por engine, a UI mostra um aviso em vez de esconder a diferença.
 - **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**.
 - **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
 - **UI nativa** — pywebview/WebView2, com fallback para o navegador.
@@ -21,11 +22,11 @@ Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md
 | Item | Estado |
 |---|---|
 | Versão em `main` | `0.4.0-beta` (`src/version.py`). |
-| Última tag publicada | `v0.3.0-beta`. O código de `main` está 15 commits à frente dessa tag. |
+| Última tag publicada | `v0.3.0-beta`. O código de `main` está à frente dessa tag. |
 | Plataforma | Windows 10/11 x64. |
 | Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
 | Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
-| Testes | `unittest` da stdlib; 36 testes no estado atual, com engines mockados. |
+| Testes | `unittest` da stdlib; 44 testes no estado atual, com engines mockados. |
 | Maturidade | Beta; sem assinatura de código e sem canal stable/beta separado. |
 
 Atualize esta seção ao taguear uma release.
@@ -74,7 +75,7 @@ Atualize esta seção ao taguear uma release.
 ### Lacunas técnicas conhecidas
 
 - **Fallback `yara-python` não é detectado pelo scanner.** Se nenhum binário oficial do YARA baixar, o instalador grava `yara64.bat`, mas `find_yara()` procura `yara64.exe`, `yara.exe` ou `yara`; o engine pode aparecer indisponível.
-- **Parsing do scrape não tem teste dedicado.** A suíte cobre validação de hash e o endpoint, mas não o parser do DOM/JSON do VT.
+- **Parsing do scrape não tem teste do DOM/Playwright.** A suíte cobre a reconciliação de `stats`/`results` e a validação de hash, mas não a extração real da página do VT.
 - **Sem testes automatizados de UI/navegador.**
 - **Sem lint configurado.** O CI roda `compileall` + `unittest`; veja [desenvolvimento](development.md#lint).
 

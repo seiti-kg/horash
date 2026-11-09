@@ -89,38 +89,55 @@ function vtLogsHtml(stats, results){
   html += `<div style="color:var(--text-2);margin-bottom:6px">Logs VT: <b style="color:var(--text)">${clean}/${total} passaram</b> • ${mal} maliciosos • ${susp} suspeitos • ${timeout+fail+conf} timeout • ${unsup} não suportado</div>`;
   if(results && typeof results==='object'){
     const entries = Object.entries(results);
-    const malList = entries.filter(([,v])=>v.category==='malicious').slice(0,12);
-    const suspList = entries.filter(([,v])=>v.category==='suspicious').slice(0,6);
-    const timeoutList = entries.filter(([,v])=>v.category==='timeout' || v.category==='confirmed-timeout').slice(0,8);
-    const unsupList = entries.filter(([,v])=>v.category==='type-unsupported' || (v.result||'').toLowerCase().includes('unable to process')).slice(0,10);
-    const failList = entries.filter(([,v])=>v.category==='failure').slice(0,6);
-    if(malList.length){
-      html += `<div style="color:var(--red);margin-top:6px">Maliciosos (${malList.length}${entries.filter(([,v])=>v.category==='malicious').length>12?' de '+entries.filter(([,v])=>v.category==='malicious').length:''}):</div>`;
+    const allMal = entries.filter(([,v])=>v.category==='malicious');
+    const allSusp = entries.filter(([,v])=>v.category==='suspicious');
+    const allTimeout = entries.filter(([,v])=>v.category==='timeout' || v.category==='confirmed-timeout');
+    const allUnsup = entries.filter(([,v])=>v.category==='type-unsupported' || (v.result||'').toLowerCase().includes('unable to process'));
+    const allFail = entries.filter(([,v])=>v.category==='failure');
+    const malList = allMal.slice(0,12);
+    const suspList = allSusp.slice(0,6);
+    const timeoutList = allTimeout.slice(0,8);
+    const unsupList = allUnsup.slice(0,10);
+    const failList = allFail.slice(0,6);
+    const mismatch = mal!==allMal.length || susp!==allSusp.length ||
+      (timeout+fail+conf)!==(allTimeout.length+allFail.length) || unsup!==allUnsup.length ||
+      total!==entries.length;
+    if(mismatch){
+      const missing = Math.max(0, mal - allMal.length);
+      html += `<div style="color:var(--yellow);margin-top:6px">⚠ Resumo e detalhes por engine divergem${missing?` — ${missing} detecção(ões) sem motivo no payload`:''}</div>`;
+    }
+    if(allMal.length){
+      const more = allMal.length>12 ? ` — exibindo 12 de ${allMal.length}` : '';
+      html += `<div style="color:var(--red);margin-top:6px">Maliciosos (${allMal.length}${more}):</div>`;
       html += malList.map(([k,v])=>`<div>• ${escapeHtml(k)} → ${escapeHtml(v.result||v.category)}</div>`).join('');
     }
-    if(suspList.length){
-      html += `<div style="color:var(--yellow);margin-top:6px">Suspeitos:</div>`;
+    if(allSusp.length){
+      const more = allSusp.length>6 ? ` — exibindo 6 de ${allSusp.length}` : '';
+      html += `<div style="color:var(--yellow);margin-top:6px">Suspeitos (${allSusp.length}${more}):</div>`;
       html += suspList.map(([k,v])=>`<div>• ${escapeHtml(k)} → ${escapeHtml(v.result||'')}</div>`).join('');
     }
-    if(timeoutList.length){
-      html += `<div style="color:var(--text-2);margin-top:6px">Timeout (${timeoutList.length}):</div>`;
+    if(allTimeout.length){
+      const more = allTimeout.length>8 ? ` — exibindo 8 de ${allTimeout.length}` : '';
+      html += `<div style="color:var(--text-2);margin-top:6px">Timeout (${allTimeout.length}${more}):</div>`;
       html += timeoutList.map(([k,v])=>`<div>• ${escapeHtml(k)} → ${escapeHtml(v.result||'Timeout')}</div>`).join('');
     }
-    if(unsupList.length){
-      html += `<div style="color:var(--muted);margin-top:6px">Não suportado / Unable to process (${unsupList.length}):</div>`;
+    if(allUnsup.length){
+      const more = allUnsup.length>10 ? ` — exibindo 10 de ${allUnsup.length}` : '';
+      html += `<div style="color:var(--muted);margin-top:6px">Não suportado / Unable to process (${allUnsup.length}${more}):</div>`;
       html += unsupList.map(([k,v])=>`<div>• ${escapeHtml(k)} → ${escapeHtml(v.result||'Unable to process file type')}</div>`).join('');
     }
-    if(failList.length){
-      html += `<div style="color:var(--muted);margin-top:6px">Failure:</div>`;
+    if(allFail.length){
+      const more = allFail.length>6 ? ` — exibindo 6 de ${allFail.length}` : '';
+      html += `<div style="color:var(--muted);margin-top:6px">Failure (${allFail.length}${more}):</div>`;
       html += failList.map(([k,v])=>`<div>• ${escapeHtml(k)} → ${escapeHtml(v.result||'failure')}</div>`).join('');
     }
-    if(!malList.length && !suspList.length && !timeoutList.length && !unsupList.length){
+    if(!allMal.length && !allSusp.length && !allTimeout.length && !allUnsup.length && !allFail.length){
       html += `<div style="color:var(--muted)">Nenhum engine marcou como malicioso — ${clean} passaram limpos.</div>`;
     }
-    const shown = malList.length + suspList.length + timeoutList.length + unsupList.length + failList.length;
-    if(entries.length>shown){
-      const remaining = entries.slice(shown, shown+20);
-      html += `<div style="margin-top:6px;opacity:0.6">+ ${entries.length-shown} engines omitidos • <a href="#" onclick="event.preventDefault(); this.nextElementSibling.style.display='block'; this.style.display='none'" style="color:var(--accent)">ver todos</a><div style="display:none">${entries.slice(shown).map(([k,v])=>`<div>${escapeHtml(k)}: ${escapeHtml(v.category)} ${escapeHtml(v.result||'')}</div>`).join('')}</div></div>`;
+    const shownKeys = new Set([...malList, ...suspList, ...timeoutList, ...unsupList, ...failList].map(([k])=>k));
+    const remaining = entries.filter(([k])=>!shownKeys.has(k));
+    if(remaining.length){
+      html += `<details style="margin-top:6px;opacity:0.75"><summary style="cursor:pointer;color:var(--muted)">+ ${remaining.length} engines omitidos</summary><div>${remaining.map(([k,v])=>`<div>${escapeHtml(k)}: ${escapeHtml(v.category)} ${escapeHtml(v.result||'')}</div>`).join('')}</div></details>`;
     }
   }
   html += `</div>`;
