@@ -62,7 +62,8 @@ horash.bat              # launcher no Explorer (ignora o alias da Store)
 ## Bandeja
 
 - Arraste arquivos para a área de drop, clique em **Selecionar** ou use **Ctrl+V**.
-- Vários arquivos são aceitos; o hash de cada um aparece na tabela.
+- Vários arquivos são aceitos; a tabela é compacta e rola dentro de uma altura fixa.
+- Clique em uma linha para abrir o painel lateral com hash completo, VirusTotal, scan local e ações.
 - **Copiar hashes** copia `nome  hash` por linha.
 - **Limpar** esvazia a bandeja. Fechar ou recarregar a página também limpa tudo (sem `localStorage`).
 - O arquivo precisa continuar na bandeja para o **Scan Local**. Depois de fechar/recarregar, selecione o arquivo de novo.

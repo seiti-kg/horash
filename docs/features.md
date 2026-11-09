@@ -11,7 +11,7 @@ O horash faz triagem local de arquivos em lote no Windows:
 - **Logs por engine** — lista todos os motivos de detecção disponíveis. Se o resumo do VT divergir dos detalhes por engine, a UI mostra um aviso em vez de esconder a diferença.
 - **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**.
 - **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
-- **UI nativa** — pywebview/WebView2, com fallback para o navegador.
+- **UI nativa** — pywebview/WebView2, com fallback para o navegador; tabela compacta e painel de detalhes do arquivo selecionado.
 - **Instalação sem `.exe`** — `install.ps1` baixa o código de `main`, instala dependências, Python (se faltar), Chromium, ClamAV e YARA.
 - **Servidor loopback-only** — `127.0.0.1:8765`, sem persistência e sem telemetria.
 

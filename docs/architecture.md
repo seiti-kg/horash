@@ -132,7 +132,8 @@ horash/
 - Após o hash, `delete fileObj`; `rawFile` fica para o scan local.
 - Fluxo automático por arquivo: VT (se ≤ 650 MiB) → scan local se o VT não retornar stats.
 - Pausa o re-render durante seleção de texto para não perder a seleção.
-- `beforeunload` limpa `files` e a API key.
+- `selectedId` controla a linha ativa; a tabela à esquerda é compacta e o `#inspector` à direita mostra hash completo, VT, scan local e ações.
+- `beforeunload` limpa `files`, `selectedId` e a API key.
 
 ## Fluxo de uma consulta
 

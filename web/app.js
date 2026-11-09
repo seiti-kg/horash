@@ -2,6 +2,7 @@ const fileInput = document.getElementById('fileInput');
 const dropZone = document.getElementById('dropZone');
 const pickBtn = document.getElementById('pickBtn');
 const tbody = document.getElementById('tbody');
+const inspector = document.getElementById('inspector');
 const countEl = document.getElementById('count');
 const clearBtn = document.getElementById('clearBtn');
 const copyAllBtn = document.getElementById('copyAllBtn');
@@ -16,6 +17,7 @@ const apiKeyInput = document.getElementById('apiKey');
 const serverDot = document.getElementById('serverDot');
 
 let files = [];
+let selectedId = null;
 let isSelecting = false;
 let pendingRender = false;
 // Detecta seleção/mouse para pausar re-render e não quebrar seleção do hash
@@ -64,19 +66,67 @@ function updateToolbar(){
   scanAllLocalBtn.disabled = done===0;
 }
 
-function vtBadge(stats){
+function vtStatsLine(stats){
+  const mal = stats.malicious||0, susp = stats.suspicious||0, und = stats.undetected||0, harm = stats.harmless||0;
+  const timeout = stats.timeout||0, fail = stats['failure']||0, conf = stats['confirmed-timeout']||0, unsup = stats['type-unsupported']||0;
+  return `${und+harm} limpos • ${mal} mal • ${susp} sus • ${timeout+fail+conf} timeout • ${unsup} não suportado`;
+}
+
+function vtBadgeCompact(stats){
   if(!stats) return '<span class="vt-badge vt-unknown">—</span>';
-  const mal = stats.malicious||0, susp = stats.suspicious||0, und = stats.undetected||0, harm = stats.harmless||0, timeout = stats.timeout||0, fail = stats['failure']||0, conf = stats['confirmed-timeout']||0, unsup = stats['type-unsupported']||0;
+  const mal = stats.malicious||0, susp = stats.suspicious||0, und = stats.undetected||0, harm = stats.harmless||0;
+  const timeout = stats.timeout||0, fail = stats['failure']||0, conf = stats['confirmed-timeout']||0, unsup = stats['type-unsupported']||0;
   const total = mal+susp+und+harm+timeout+fail+conf+unsup;
-  const clean = und+harm;
+  if(!total) return '<span class="vt-badge vt-unknown">—</span>';
   const detected = mal+susp;
-  const passed = clean;
-  let cls='vt-clean', label=`✓ ${passed}/${total} passaram`;
-  if(detected>0 && detected<=3) { cls='vt-suspicious'; label=`⚠ ${detected}/${total} detectaram`; }
-  else if(detected>3) { cls='vt-malicious'; label=`⛔ ${detected}/${total} maliciosos`; }
-  else if(total>0) { label=`✓ ${clean}/${total} limpos`; }
-  const t_o = timeout+fail+conf;
-  return `<span class="vt-badge ${cls}">${label}</span><div class="vt-detail">${clean} limpos • ${mal} mal • ${susp} sus • ${t_o} timeout • ${unsup} não suportado</div>`;
+  if(detected>0) return `<span class="vt-badge ${detected>3?'vt-malicious':'vt-suspicious'}">${detected}/${total}</span>`;
+  return `<span class="vt-badge vt-clean">✓ ${und+harm}/${total}</span>`;
+}
+
+function localBadgeCompact(local){
+  if(!local) return '<span class="vt-badge vt-unknown">—</span>';
+  if(local.skipped) return '<span class="vt-badge vt-unknown">VT</span>';
+  if(local.loading){
+    const pct = local.uploadProgress!=null ? Math.round(local.uploadProgress*100) : 30;
+    return `<span class="vt-badge vt-suspicious">⏳ ${pct}%</span>`;
+  }
+  if(local.error) return '<span class="vt-badge vt-suspicious">⚠ erro</span>';
+  if(local.infected) return '<span class="vt-badge vt-malicious">⛔ infectado</span>';
+  if(local.complete === false) return '<span class="vt-badge vt-suspicious">⚠ parcial</span>';
+  return '<span class="vt-badge vt-clean">✓ limpo</span>';
+}
+
+function fileTone(f){
+  if(f.status==='hashing') return 'hashing';
+  if(f.status==='error') return 'red';
+  if(f.local?.infected) return 'red';
+  if(f.vt?.stats && (f.vt.stats.malicious||0) > 3) return 'red';
+  if(f.vt?.stats && ((f.vt.stats.malicious||0) + (f.vt.stats.suspicious||0)) > 0) return 'yellow';
+  if(f.local?.error || f.local?.complete === false) return 'yellow';
+  if(f.hash) return 'green';
+  return '';
+}
+
+function rowDot(f){
+  return `<span class="row-dot ${fileTone(f)}"></span>`;
+}
+
+function hashCell(f){
+  if(f.status==='hashing'){
+    const pct = Math.round((f.progress||0)*100);
+    return `<div class="status hashing hashing-status">⏳ ${pct}%</div><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>`;
+  }
+  if(f.status==='error') return `<span class="status">❌ ${escapeHtml(f.error||'erro')}</span>`;
+  if(f.hash) return `<code class="hash hash-short" title="${f.hash}">${f.hash.slice(0,18)}…</code>`;
+  return '<span class="detail-empty">—</span>';
+}
+
+function vtCell(f){
+  if(f.vt?.loading) return '<span class="status hashing">⏳</span>';
+  if(f.vt?.error) return `<span class="status" title="${escapeHtml(f.vt.error)}">❌</span>`;
+  if(f.vt?.stats) return vtBadgeCompact(f.vt.stats);
+  if(f.size > 650*1024*1024) return '<span class="vt-badge vt-unknown">N/A</span>';
+  return '<span class="vt-badge vt-unknown">—</span>';
 }
 function vtLogsHtml(stats, results){
   if(!stats) return '';
@@ -179,46 +229,133 @@ function localBadge(local){
   return `<span class="vt-badge vt-clean">✓ Limpo${t}</span><div class="vt-detail">ClamAV ${local.clamav?.time_ms?formatMs(local.clamav.time_ms):''} + YARA ${local.yara?.time_ms?formatMs(local.yara.time_ms):''}`.trim()+'</div>';
 }
 
+function statusText(f){
+  if(f.status==='hashing') return `hash ${Math.round((f.progress||0)*100)}%`;
+  if(f.status==='error') return 'erro no hash';
+  if(f.local?.infected) return 'infectado';
+  if(f.local?.error || f.local?.complete === false) return 'parcial';
+  if((f.vt?.stats?.malicious||0) + (f.vt?.stats?.suspicious||0) > 0) return 'detectado';
+  if(f.local?.skipped) return 'VT usado';
+  if(f.hash) return 'pronto';
+  return 'aguardando';
+}
+
+function vtDetailBlock(f){
+  const stats = f.vt?.stats;
+  let body = '';
+  if(!f.hash){
+    body = `<div class="detail-empty">${f.status==='error'?'Hash não gerado.':'Aguardando hash.'}</div>`;
+  } else if(f.vt?.loading){
+    body = '<div class="status hashing">⏳ consultando VirusTotal…</div>';
+  } else if(f.vt?.error){
+    body = `<div class="detail-warn">${escapeHtml(f.vt.error)}</div>`;
+  } else if(f.size > 650*1024*1024){
+    body = '<div class="detail-empty">Não consultado: arquivo acima de 650 MiB.</div>';
+  } else if(!stats){
+    body = '<div class="detail-empty">Sem resultado do VT.</div>';
+  } else {
+    body = `<div class="detail-stats">${vtStatsLine(stats)}</div>
+      ${vtLogsHtml(stats, f.vt.results)}
+      <div class="vt-detail"><a href="https://www.virustotal.com/gui/file/${f.hash}" target="_blank" rel="noopener noreferrer">abrir no VT ↗</a>${f.vt.date ? ` • ${new Date(f.vt.date*1000).toLocaleDateString('pt-BR')}` : ''}</div>`;
+  }
+  return `<section class="detail-card">
+    <div class="detail-card-head"><b>VirusTotal</b>${vtBadgeCompact(stats)}</div>
+    ${body}
+  </section>`;
+}
+
+function localDetailBlock(f){
+  let body;
+  if(f.local) body = localBadge(f.local);
+  else if(f.status==='hashing') body = '<div class="detail-empty">Aguardando hash.</div>';
+  else body = '<div class="detail-empty">Não executado.</div>';
+  const signatures = `
+    ${f.local?.clamav?.signature ? `<div class="vt-detail">ClamAV: ${escapeHtml(f.local.clamav.signature)}</div>` : ''}
+    ${f.local?.yara?.signature ? `<div class="vt-detail">YARA: ${escapeHtml(f.local.yara.signature)}</div>` : ''}`;
+  return `<section class="detail-card">
+    <div class="detail-card-head"><b>Scan local</b>${localBadgeCompact(f.local)}</div>
+    ${body}${signatures}
+  </section>`;
+}
+
+function renderInspector(f){
+  if(!f){
+    inspector.innerHTML = '<div class="empty-state"><span>⬢</span><b>Nenhum arquivo selecionado</b>Clique em uma linha para ver os detalhes.</div>';
+    return;
+  }
+  const hash = f.hash || '';
+  const canVT = hash && f.size <= 650*1024*1024;
+  const pct = Math.round((f.progress||0)*100);
+  const progress = f.status==='hashing'
+    ? `<section class="detail-card">
+        <div class="detail-card-head"><b>Hash local</b><span class="status hashing">${pct}%</span></div>
+        <div class="detail-stats">${formatBytes(f.hashed||0)} / ${formatBytes(f.size)}</div>
+        <div class="progress-bar detail-progress"><div class="progress-fill" style="width:${pct}%"></div></div>
+      </section>`
+    : '';
+  inspector.innerHTML = `
+    <div class="detail-head">
+      <div>
+        <div class="eyebrow">arquivo selecionado</div>
+        <h2>${escapeHtml(f.name)}</h2>
+        <div class="detail-meta">${rowDot(f)}${formatBytes(f.size)} • ${statusText(f)}</div>
+      </div>
+      <div class="detail-actions">
+        ${hash ? `<button class="btn-sm" onclick="copyHash('${hash}', this)">Copiar</button>` : ''}
+        ${canVT ? `<button class="btn-sm" onclick="openVTIncognito('${hash}')">VT anônimo</button>` : ''}
+        ${hash ? `<button class="btn-sm" onclick="checkOne('${f.id}')">API</button>` : ''}
+        ${hash ? `<button class="btn-sm primary" onclick="scanLocal('${f.id}')">Scan local</button>` : ''}
+      </div>
+    </div>
+    ${hash ? `<code class="detail-hash">${hash}</code>` : ''}
+    ${f.status==='error' ? `<div class="detail-warn">${escapeHtml(f.error||'falha no hash')}</div>` : ''}
+    ${progress}
+    ${vtDetailBlock(f)}
+    ${localDetailBlock(f)}
+  `;
+}
+
+function selectFile(id){
+  if(!files.some(f=>f.id===id)) return;
+  selectedId = id;
+  tbody.querySelectorAll('tr[data-fid]').forEach(tr=>{
+    const selected = tr.dataset.fid === id;
+    tr.classList.toggle('selected', selected);
+    tr.setAttribute('aria-selected', selected);
+  });
+  renderInspector(files.find(f=>f.id===id));
+}
+
 function render(){
   if(isSelecting){ pendingRender=true; updateToolbar(); return; }
   if(files.length===0){
+    selectedId = null;
     tbody.innerHTML='<tr><td colspan="5"><div class="empty-state"><span>⬢</span><b>Bandeja vazia</b>Solte arquivos acima. Hash local + VT + ClamAV/YARA. Fechar limpa tudo.<br><span style="font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--muted);margin-top:8px;display:inline-block;border:1px dashed var(--border);padding:4px 8px;border-radius:999px">01 Hash → 02 Verify → 03 Scan</span></div></td></tr>';
+    renderInspector(null);
     updateToolbar(); return;
   }
-  tbody.innerHTML = files.map(f=>`
-    <tr data-fid="${f.id}">
+  if(!files.some(f=>f.id===selectedId)) selectedId = files[0].id;
+  tbody.innerHTML = files.map(f=>{
+    const selected = f.id===selectedId;
+    return `<tr data-fid="${f.id}" class="${selected?'selected':''}" tabindex="0" aria-selected="${selected}">
       <td>
-        <span class="file-name" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</span>
-        <div class="file-size">${formatBytes(f.size)}${f.size>650*1024*1024 ? '<br><span style="color:var(--red);font-size:10px;font-family:ui-monospace,Consolas,monospace">›650MB — VT N/A</span>' : ''}</div>
+        <div class="file-name" title="${escapeHtml(f.name)}">${rowDot(f)}${escapeHtml(f.name)}</div>
+        <div class="file-size">${formatBytes(f.size)}</div>
       </td>
-      <td>
-        ${f.status==='hashing' ? `<div class="status hashing hashing-status">⏳ ${f.progress ? Math.round(f.progress*100)+'%' : 'iniciando…'} ${f.size>50*1024*1024 ? '('+formatBytes(f.hashed||0)+' / '+formatBytes(f.size)+')' : ''}</div><div class="progress-bar"><div class="progress-fill" style="width:${Math.round((f.progress||0)*100)}%"></div></div>` : ''}
-        ${f.status==='error' ? `<span class="status">❌ ${escapeHtml(f.error||'erro')}</span>` : ''}
-        ${f.hash ? `<code class="hash" style="user-select:text;-webkit-user-select:text;cursor:text">${f.hash}</code>` : ''}
-      </td>
-      <td>
-        ${f.vt?.loading ? '<span class="status hashing">⏳ consultando VT…</span>' : ''}
-        ${f.vt?.error ? `<span class="status">❌ ${escapeHtml(f.vt.error)}</span>` : ''}
-        ${!f.vt?.loading && !f.vt?.error && f.vt?.stats ? vtBadge(f.vt.stats) : (!f.vt?.loading && !f.vt?.error ? vtBadge(null) : '')}
-        ${f.vt?.stats ? vtLogsHtml(f.vt.stats, f.vt.results) : ''}
-        ${f.vt?.stats ? `<div class="vt-detail"><a href="https://www.virustotal.com/gui/file/${f.hash}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:underline">abrir no VT ↗</a>${f.vt.date ? ` • ${new Date(f.vt.date*1000).toLocaleDateString('pt-BR')}` : ''}</div>` : ''}
-        ${!f.vt?.stats && !f.vt?.loading && !f.vt?.error && f.size>650*1024*1024 ? '<div class="vt-detail" style="color:var(--red)">›650MB — VT não aceita</div>' : ''}
-      </td>
-      <td>
-        ${localBadge(f.local)}
-        ${f.local?.clamav?.signature ? `<div class="vt-detail">ClamAV: ${escapeHtml(f.local.clamav.signature)}</div>` : ''}
-        ${f.local?.yara?.signature ? `<div class="vt-detail">YARA: ${escapeHtml(f.local.yara.signature)}</div>` : ''}
-      </td>
-      <td>
-        <div class="actions-cell">
-          ${f.hash ? `<button class="btn-sm" onclick="copyHash('${f.hash}', this)">📋 Copiar</button>` : ''}
-          ${f.size<=650*1024*1024 && f.hash ? `<button class="btn-sm" onclick="openVTIncognito('${f.hash}')">VT anonimo</button>` : ''}
-          ${f.hash ? `<button class="btn-sm" onclick="checkOne('${f.id}')">API</button>` : ''}
-          ${f.hash ? `<button class="btn-sm" style="background:var(--accent);color:var(--accent-ink);border-color:var(--accent)" onclick="scanLocal('${f.id}')">Scan Local</button>` : ''}
-        </div>
-      </td>
-    </tr>
-  `).join('');
+      <td>${hashCell(f)}</td>
+      <td>${vtCell(f)}</td>
+      <td>${localBadgeCompact(f.local)}</td>
+      <td class="row-chev">›</td>
+    </tr>`;
+  }).join('');
+  tbody.querySelectorAll('tr[data-fid]').forEach(tr=>{
+    const select = () => selectFile(tr.dataset.fid);
+    tr.addEventListener('click', select);
+    tr.addEventListener('keydown', e => {
+      if(e.key==='Enter' || e.key===' '){ e.preventDefault(); select(); }
+    });
+  });
+  renderInspector(files.find(f=>f.id===selectedId));
   updateToolbar();
 }
 
@@ -251,6 +388,7 @@ async function computeSha256(file, onProgress){
 async function addFiles(list){
   const news = Array.from(list).map(file=>({ id:Math.random().toString(36).slice(2)+Date.now(), name:file.name, size:file.size, fileObj:file, rawFile: file, hash:null, status:'hashing', progress:0, hashed:0, vt:null, local:null }));
   files.push(...news);
+  if(!selectedId && news.length) selectedId = news[0].id;
   render();
   for(const e of news){
     try{
@@ -510,7 +648,7 @@ fileInput.addEventListener('change', ()=>{ if(fileInput.files.length){ addFiles(
 ['dragenter','dragover'].forEach(ev=>dropZone.addEventListener(ev, e=>{ e.preventDefault(); dropZone.classList.add('dragover'); }));
 ['dragleave','drop'].forEach(ev=>dropZone.addEventListener(ev, e=>{ e.preventDefault(); dropZone.classList.remove('dragover'); }));
 dropZone.addEventListener('drop', e=>{ if(e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
-clearBtn.addEventListener('click', ()=>{ files=[]; render(); });
+clearBtn.addEventListener('click', ()=>{ files=[]; selectedId=null; render(); });
 copyAllBtn.addEventListener('click', async ()=>{
   const text = files.filter(f=>f.hash).map(f=>`${f.name}  ${f.hash}`).join('\n');
   await navigator.clipboard.writeText(text);
@@ -568,5 +706,5 @@ async function checkLocalHealth(){
 checkServerStatus(); checkLocalHealth();
 setInterval(checkServerStatus, 5000);
 setInterval(checkLocalHealth, 7000);
-window.addEventListener('beforeunload', ()=>{ files=[]; if(apiKeyInput) apiKeyInput.value=''; });
+window.addEventListener('beforeunload', ()=>{ files=[]; selectedId=null; if(apiKeyInput) apiKeyInput.value=''; });
 window.addEventListener('paste', e=>{ const fs=e.clipboardData?.files; if(fs?.length) addFiles(fs); });
