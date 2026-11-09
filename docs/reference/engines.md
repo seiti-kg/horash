@@ -13,14 +13,32 @@ O scan local combina dois engines independentes. O veredito só é **Limpo** qua
 - Destino: `%LOCALAPPDATA%\horash\clamav` (ou `clamav/` no checkout de dev).
 - Banco: `clamav/db` (`main.cvd`/`daily.cvd`).
 
-O `clamscan` roda com:
+### clamd (caminho rápido)
+
+O horash mantém um `clamd` local para não recarregar o banco em cada arquivo:
+
+- na primeira verificação, sobe `clamd.exe` com um config gerado em `clamav/horash-clamd.conf`;
+- `clamdscan` reutiliza o banco em memória nas verificações seguintes;
+- a primeira chamada paga a carga do banco (~10–20 s); as próximas são muito mais rápidas para arquivos pequenos;
+- o daemon escuta somente em `127.0.0.1:33110`;
+- é encerrado quando o app fecha; se o processo cair, a próxima execução pode reutilizar a porta;
+- `HORASH_CLAMD=0` desativa o daemon e força `clamscan`;
+- `HORASH_CLAMD_PORT` muda a porta (padrão `33110`).
+
+O ganho maior é em lote e em arquivos pequenos/médios. Em um único arquivo muito grande, o custo de leitura/varredura ainda domina.
+
+Medição de referência (Windows, `README.md`): primeira verificação ~12–17 s (carga do banco); seguintes ~0,02 s. Os números variam com CPU, disco e tamanho do arquivo.
+
+O fallback `clamscan` roda com:
 
 - `--no-summary --stdout`;
 - `--database <clamav/db>` quando o banco é encontrado;
 - `--max-filesize=2000M` e `--max-scansize=2000M`;
 - timeout de 600 s.
 
-Arquivos acima de **2000 MiB** são marcados como `skipped` sem chamar o subprocesso. Isso evita o comportamento do `--max-filesize`, que retornaria “OK” e esconderia a cobertura parcial.
+O daemon usa `MaxFileSize`/`MaxScanSize` de 2000M. Arquivos acima de **2000 MiB** são marcados como `skipped` sem chamar o subprocesso. Isso evita o comportamento do `--max-filesize`, que retornaria “OK” e esconderia a cobertura parcial.
+
+O `scan_file` roda ClamAV e YARA em paralelo; o tempo total é aproximadamente o do engine mais lento, não a soma dos dois.
 
 Atualizar assinaturas:
 

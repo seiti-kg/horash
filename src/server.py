@@ -19,14 +19,15 @@ import tempfile
 import time
 
 try:
-    from scanner import check_scanners, scan_file
+    from scanner import check_scanners, scan_file, stop_clamd
 except ImportError:
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     try:
-        from scanner import check_scanners, scan_file
+        from scanner import check_scanners, scan_file, stop_clamd
     except Exception:
         check_scanners = lambda: {"clamav_available": False, "yara_available": False}
         scan_file = lambda _path: {"error": "scanner.py nao encontrado", "complete": False}
+        stop_clamd = lambda: None
 
 try:
     from vt_incognito import open_incognito

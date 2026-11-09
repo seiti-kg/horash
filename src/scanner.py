@@ -12,11 +12,29 @@ import subprocess
 import tempfile
 import glob
 import time
+import atexit
+import socket
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 CLAMAV_MAX_MB = 2000
 CLAMAV_MAX_BYTES = CLAMAV_MAX_MB * 1024 * 1024
 CLAMAV_TIMEOUT_S = 600
 YARA_TIMEOUT_S = 300
+
+# clamd carrega o banco uma vez e reaproveita entre arquivos; o clamscan
+# recarrega as assinaturas a cada execucao. Use HORASH_CLAMD=0 para desligar.
+CLAMD_ENABLED = os.environ.get("HORASH_CLAMD", "1") != "0"
+try:
+    CLAMD_PORT = int(os.environ.get("HORASH_CLAMD_PORT", "33110"))
+except ValueError:
+    CLAMD_PORT = 33110
+CLAMD_START_TIMEOUT_S = 25
+
+_clamd_lock = threading.Lock()
+_clamd_proc = None
+_clamd_conf = None
+_clamd_failed = False
 
 
 def _short(text, limit=200):
@@ -83,7 +101,13 @@ def find_binary(name_variants):
     return None
 
 def find_clamscan():
-    return find_binary(["clamscan.exe", "clamscan", "clamdscan.exe", "clamdscan"])
+    return find_binary(["clamscan.exe", "clamscan"])
+
+def find_clamdscan():
+    return find_binary(["clamdscan.exe", "clamdscan"])
+
+def find_clamd():
+    return find_binary(["clamd.exe", "clamd"])
 
 def find_yara():
     return find_binary(["yara64.exe", "yara.exe", "yara"])
@@ -148,6 +172,209 @@ def get_clamav_db_path():
                 return cand
     return None
 
+def _clamd_base_dir():
+    """Diretorio gravavel para o config/log do clamd (app ou TEMP)."""
+    candidates = []
+    for base in (get_exe_dir(), get_bundle_base(), os.getcwd()):
+        if base:
+            candidates.append(os.path.join(base, "clamav"))
+    for directory in candidates:
+        if not os.path.isdir(directory):
+            continue
+        try:
+            probe = os.path.join(directory, ".horash-write-test")
+            with open(probe, "w", encoding="ascii") as fh:
+                fh.write("x")
+            os.unlink(probe)
+            return directory
+        except OSError:
+            continue
+    return tempfile.gettempdir()
+
+
+def _write_clamd_config():
+    db = get_clamav_db_path()
+    if not db:
+        return None
+    base = _clamd_base_dir()
+    conf = os.path.join(base, "horash-clamd.conf")
+    log = os.path.join(base, "horash-clamd.log")
+    content = "\n".join([
+        f'DatabaseDirectory "{os.path.abspath(db)}"',
+        f"TCPSocket {CLAMD_PORT}",
+        "TCPAddr 127.0.0.1",
+        "Foreground yes",
+        f'LogFile "{log}"',
+        "LogFileMaxSize 1M",
+        "LogRotate yes",
+        "MaxThreads 4",
+        f"MaxScanSize {CLAMAV_MAX_MB}M",
+        f"MaxFileSize {CLAMAV_MAX_MB}M",
+        "",
+    ])
+    try:
+        with open(conf, "w", encoding="ascii", newline="\n") as fh:
+            fh.write(content)
+    except OSError:
+        return None
+    return conf
+
+
+def _clamd_port_open():
+    try:
+        with socket.create_connection(("127.0.0.1", CLAMD_PORT), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def _stop_clamd():
+    global _clamd_proc, _clamd_conf
+    proc = _clamd_proc
+    _clamd_proc = None
+    _clamd_conf = None
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+def stop_clamd():
+    """Encerra somente o clamd iniciado por este processo."""
+    with _clamd_lock:
+        _stop_clamd()
+
+
+atexit.register(stop_clamd)
+
+
+def _ensure_clamd():
+    """Inicia/reutiliza um clamd local. Retorna o config ou None."""
+    global _clamd_proc, _clamd_conf, _clamd_failed
+    if not CLAMD_ENABLED or _clamd_failed:
+        return None
+    with _clamd_lock:
+        if _clamd_conf and _clamd_port_open():
+            return _clamd_conf
+        clamd = find_clamd()
+        clamdscan = find_clamdscan()
+        if not clamd or not clamdscan:
+            _clamd_failed = True
+            return None
+        conf = _write_clamd_config()
+        if not conf:
+            _clamd_failed = True
+            return None
+        _clamd_conf = conf
+        if _clamd_port_open():
+            return conf
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            _clamd_proc = subprocess.Popen(
+                [clamd, "--foreground", "--config-file=" + conf],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=flags,
+            )
+        except Exception:
+            _clamd_failed = True
+            _clamd_conf = None
+            return None
+        deadline = time.time() + CLAMD_START_TIMEOUT_S
+        while time.time() < deadline:
+            if _clamd_proc.poll() is not None:
+                break
+            if _clamd_port_open():
+                return conf
+            time.sleep(0.25)
+        _stop_clamd()
+        _clamd_failed = True
+        return None
+
+
+def _clamd_connection_error(text):
+    low = (text or "").lower()
+    return any(marker in low for marker in (
+        "could not connect",
+        "connection refused",
+        "failed to connect",
+        "daemon not running",
+        "no connection",
+    ))
+
+
+def _scan_with_clamd(file_path):
+    """Tenta o daemon; retorna None para cair no clamscan."""
+    global _clamd_conf, _clamd_failed
+    conf = _ensure_clamd()
+    if not conf:
+        return None
+    clamdscan = find_clamdscan()
+    if not clamdscan:
+        return None
+    cmd = [clamdscan, "--config-file=" + conf, "--no-summary", "--stdout", file_path]
+    t0 = time.time()
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=CLAMAV_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return {
+            "available": True,
+            "status": "error",
+            "infected": False,
+            "reason": f"timeout (>{CLAMAV_TIMEOUT_S // 60} min)",
+            "error": "Timeout scan (>10min) - arquivo muito grande ou travado",
+            "time_ms": int((time.time() - t0) * 1000),
+        }
+    except Exception:
+        return None
+
+    elapsed = int((time.time() - t0) * 1000)
+    output = (result.stdout or "") + (result.stderr or "")
+    if result.returncode == 1:
+        sig = "Desconhecido"
+        for line in output.splitlines():
+            if "FOUND" in line:
+                parts = line.split(":")
+                if len(parts) >= 2:
+                    sig = parts[-1].replace("FOUND", "").strip()
+                break
+        return {
+            "available": True,
+            "status": "infected",
+            "infected": True,
+            "signature": sig,
+            "output": output.strip(),
+            "time_ms": elapsed,
+        }
+    if result.returncode == 0:
+        return {
+            "available": True,
+            "status": "clean",
+            "infected": False,
+            "signature": None,
+            "output": "OK",
+            "time_ms": elapsed,
+        }
+    if _clamd_connection_error(output):
+        _clamd_conf = None
+        _clamd_failed = True
+        return None
+    return {
+        "available": True,
+        "status": "error",
+        "infected": False,
+        "reason": _short(output) or f"exit {result.returncode}",
+        "error": output.strip() or f"exit {result.returncode}",
+        "time_ms": elapsed,
+    }
+
+
 def check_scanners():
     clamscan = find_clamscan()
     yara = find_yara()
@@ -199,6 +426,11 @@ def scan_with_clamav(file_path):
             "output": "",
             "time_ms": 0,
         }
+
+    if CLAMD_ENABLED:
+        daemon_result = _scan_with_clamd(file_path)
+        if daemon_result is not None:
+            return daemon_result
 
     db = get_clamav_db_path()
     cmd = [clamscan, "--no-summary", "--stdout"]
@@ -403,10 +635,27 @@ def _engine_warning(name, result):
     return f"{name}: erro ({reason})"
 
 
+def _future_result(future, engine):
+    try:
+        return future.result()
+    except Exception as e:
+        return {
+            "available": True,
+            "status": "error",
+            "infected": False,
+            "reason": f"{engine}: {_short(e)}",
+            "error": str(e),
+            "time_ms": 0,
+        }
+
+
 def scan_file(file_path):
-    """Roda ClamAV + YARA e retorna veredito agregado com cobertura explicita."""
-    clam = scan_with_clamav(file_path)
-    yara = scan_with_yara(file_path)
+    """Roda ClamAV + YARA em paralelo e retorna o veredito agregado."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        clam_future = pool.submit(scan_with_clamav, file_path)
+        yara_future = pool.submit(scan_with_yara, file_path)
+        clam = _future_result(clam_future, "ClamAV")
+        yara = _future_result(yara_future, "YARA")
 
     infected = bool(clam.get("infected") or yara.get("infected"))
     signatures = []

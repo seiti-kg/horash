@@ -93,6 +93,7 @@ horash/
 - Espera o servidor aceitar conexão (até 10 s).
 - Tenta `pywebview`/WebView2 com janela 1120×760 (mínimo 900×600, texto selecionável).
 - Se o pywebview falhar, abre o navegador padrão e mantém o processo vivo.
+- Antes de encerrar, chama `server_mod.stop_clamd()` para não deixar o daemon do ClamAV rodando.
 
 ### `src/server.py`
 
@@ -107,9 +108,10 @@ horash/
 ### `src/scanner.py`
 
 - Resolve binários em bundle (`sys._MEIPASS`), diretório do exe, cwd, `src/`, PATH e caminhos comuns do Windows.
-- `scan_with_clamav`: limite de 2000 MiB, `clamscan`, timeout de 600 s, parsing de exit code/assinatura.
+- `scan_with_clamav`: limite de 2000 MiB, tenta `clamd`/`clamdscan` e cai para `clamscan`, timeout de 600 s, parsing de exit code/assinatura.
+- `_ensure_clamd`: sobe um daemon local em `127.0.0.1:33110` na primeira verificação, com config gerado em `clamav/horash-clamd.conf`; `stop_clamd` encerra o processo no shutdown.
 - `scan_with_yara`: regras `.yar`/`.yarc`, timeout de 300 s, parsing das linhas de match.
-- `scan_file`: agrega `infected`, `signatures`, `complete`, `warnings`, `summary` e os resultados por engine.
+- `scan_file`: roda os dois engines em paralelo e agrega `infected`, `signatures`, `complete`, `warnings`, `summary` e os resultados por engine.
 
 ### `src/vt_scrape.py`
 

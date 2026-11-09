@@ -94,6 +94,13 @@ if __name__ == "__main__":
         sys.exit(1)
 
     url = f"http://localhost:{PORT}"
+
+    def shutdown_scanners():
+        try:
+            server_mod.stop_clamd()
+        except Exception:
+            pass
+
     # tenta pywebview (janela nativa)
     try:
         import webview
@@ -111,6 +118,7 @@ if __name__ == "__main__":
         # sem console, sem menu extra
         webview.start()
         print("[*] janela fechada, encerrando...")
+        shutdown_scanners()
         os._exit(0)
     except Exception as e:
         print(f"[!] pywebview falhou ({e}), fallback navegador")
@@ -127,4 +135,5 @@ if __name__ == "__main__":
                 time.sleep(1)
         except KeyboardInterrupt:
             print("\n[*] encerrando...")
+            shutdown_scanners()
             os._exit(0)

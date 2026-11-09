@@ -105,7 +105,7 @@ O scan local roda quando:
 - o arquivo tem mais de 650 MiB; ou
 - você clica em **Scan Local** (individual ou em lote).
 
-O navegador envia os bytes para `POST http://localhost:8765/scan`; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina.
+O navegador envia os bytes para `POST http://localhost:8765/scan`; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
 | Resultado | Significado |
 |---|---|
