@@ -129,6 +129,8 @@ Limites:
 - Corpo máximo: **10 GiB** (`413` acima disso).
 - Corpo vazio: `400`.
 - Upload truncado (menos bytes que o `Content-Length`): `400` com `missing_bytes`.
+- Espaço livre em `%TEMP%` insuficiente: `507`.
+- Já existem 3 scans ativos: `503` (`muitos scans simultaneos`).
 - O temporário é criado em `%TEMP%` como `*.bin` e apagado no `finally`.
 
 Resposta `200`:
@@ -187,6 +189,8 @@ curl.exe -X POST `
 | `403` | `Host`/`Origin` não local ou `Sec-Fetch-Site` cross-site/same-site. |
 | `404` | `POST` em rota desconhecida. |
 | `413` | corpo acima de 10 GiB. |
+| `503` | já há 3 scans simultâneos; tente novamente. |
+| `507` | espaço insuficiente em `%TEMP%` para o arquivo. |
 | `500` | exceção no servidor. |
 | `502` | scrape do VT sem stats. |
 

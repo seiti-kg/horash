@@ -9,7 +9,7 @@ O horash faz triagem local de arquivos em lote no Windows:
 - **Hash SHA-256 local** — `WebCrypto` abaixo de 50 MiB; `js-sha256` em streaming de 4 MiB acima disso. O arquivo não é enviado ao VT.
 - **Consulta ao VirusTotal por hash** — automática até 650 MiB. Com API key usa a API oficial e mostra `X / N` + logs por engine; sem key usa Playwright no site do VT.
 - **Logs por engine** — lista todos os motivos de detecção disponíveis. Se o resumo do VT divergir dos detalhes por engine, a UI mostra um aviso em vez de esconder a diferença.
-- **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**. Os engines rodam em paralelo; um `clamd` local reutiliza o banco entre arquivos (a primeira chamada carrega as assinaturas).
+- **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**. Os engines rodam em paralelo; um `clamd` local reutiliza o banco entre arquivos (a primeira chamada carrega as assinaturas). O lote de scan local usa **até 2 arquivos concorrentes**.
 - **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
 - **UI nativa** — pywebview/WebView2, com fallback para o navegador; tabela compacta e painel de detalhes do arquivo selecionado.
 - **Instalação sem `.exe`** — `install.ps1` baixa o código de `main`, instala dependências, Python (se faltar), Chromium, ClamAV e YARA.
@@ -26,7 +26,7 @@ Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md
 | Plataforma | Windows 10/11 x64. |
 | Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
 | Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
-| Testes | `unittest` da stdlib; 51 testes no estado atual, com engines mockados. |
+| Testes | `unittest` da stdlib; 53 testes no estado atual, com engines mockados. |
 | Maturidade | Beta; sem assinatura de código e sem canal stable/beta separado. |
 
 Atualize esta seção ao taguear uma release.
@@ -59,7 +59,7 @@ Atualize esta seção ao taguear uma release.
 - **Scrape sem API key é frágil.** Cloudflare, rate limit, layout do site e rede podem derrubar a consulta. Use API key para resultado confiável.
 - **Um engine só nunca dá “Limpo”.** Se ClamAV ou YARA estiver indisponível, o resultado é **Parcial**.
 - **Arquivos muito grandes dependem de espaço em `%TEMP%`.** O `/scan` grava uma cópia temporária do tamanho do arquivo.
-- **Batch é sequencial.** Vários arquivos grandes podem levar minutos; o progresso é por arquivo.
+- **Hash e VirusTotal são sequenciais**; só o scan local usa até 2 arquivos em paralelo. Vários arquivos grandes ainda podem levar minutos, e o progresso é por arquivo.
 - **A primeira verificação do ClamAV carrega o banco** (~10–20 s) para o `clamd`. As seguintes reutilizam o banco; um arquivo individual muito grande ainda pode dominar o tempo.
 - **Não há cancelamento de scan em andamento.** Fechar o app/aba interrompe a UI, não necessariamente o subprocesso do engine.
 

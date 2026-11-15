@@ -33,7 +33,7 @@ O horash **não** faz upload do arquivo ao VirusTotal. A consulta é sempre por 
 - `/scan` limita o corpo a 10 GiB e detecta upload truncado.
 - A UI e os arquivos estáticos são servidos de `web/`; não há endpoint para ler arquivos arbitrários do disco.
 
-Isso não impede um processo local de chamar a API, ler a resposta ou rodar um scan. Para uso em máquina compartilhada, trate o app como ferramenta de confiança local.
+Isso não impede um processo local de chamar a API, ler a resposta ou rodar um scan. Para uso em máquina compartilhada, trate o app como ferramenta de confiança local. O servidor também limita a **3 scans simultâneos** (`503`) e recusa upload sem espaço em `%TEMP%` (`507`) para reduzir exaustão local.
 
 ## clamd local
 

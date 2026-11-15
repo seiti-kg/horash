@@ -102,7 +102,7 @@ horash/
 - `ThreadingMixIn` para não bloquear o scan.
 - `_request_allowed` aplica Host/Origin/Sec-Fetch-Site.
 - `do_GET` serve `/ping`, `/health/scan`, `/vt-scrape`, `/open` e estáticos.
-- `do_POST` aceita apenas `/scan`, grava o corpo em chunks de 4 MiB, detecta truncamento, roda `scan_file` e remove o temporário no `finally`.
+- `do_POST` aceita apenas `/scan`, verifica espaço em `%TEMP%` (`507`), limita a 3 scans simultâneos (`503`), grava o corpo em chunks de 4 MiB, detecta truncamento, roda `scan_file` e remove o temporário no `finally`.
 - `_send_json` centraliza JSON/UTF-8.
 - `end_headers` adiciona CORS local e `no-store`.
 
@@ -136,6 +136,7 @@ horash/
 - Fluxo automático por arquivo: VT (se ≤ 650 MiB) → scan local se o VT não retornar stats.
 - Pausa o re-render durante seleção de texto para não perder a seleção.
 - `selectedId` controla a linha ativa; a tabela à esquerda é compacta e o `#inspector` à direita mostra hash completo, VT, scan local e ações.
+- `scanQueue` limita o scan local a 2 execuções concorrentes; `scanAllLocal` enfileira os arquivos em vez de rodar um por um.
 - `beforeunload` limpa `files`, `selectedId` e a API key.
 
 ## Fluxo de uma consulta
