@@ -320,7 +320,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
-    allow_reuse_address = True
+    # No Windows, SO_REUSEADDR permite um segundo processo "compartilhar" a
+    # mesma porta e as requests acabam indo para o servidor antigo. Preferimos
+    # falhar e cair na porta efemera.
+    allow_reuse_address = False
     daemon_threads = True
 
 
