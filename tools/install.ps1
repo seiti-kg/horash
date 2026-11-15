@@ -97,15 +97,20 @@ try {
 # 3. instala/atualiza
 if (Test-Path $installDir) {
     Write-Host "[*] atualizando instalacao existente..."
-    # preserva clamav/db e yara se ja existem
-    $keepClamav = Test-Path (Join-Path $installDir "clamav\db\main.cvd")
-    $keepYara = Test-Path (Join-Path $installDir "yara\rules.yar")
 }
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-# copia tudo exceto .git, clamav, yara (preserva se ja tem)
+# copia tudo exceto .git, clamav, yara (preserva se ja tem).
+# Diretorios de codigo sao substituidos inteiros: Copy-Item -Recurse em um
+# destino existente cria web\web, src\src, tools\tools etc. em updates.
 $exclude = @(".git", "clamav", "yara", "build", "dist", "__pycache__")
 Get-ChildItem $src.FullName -Force | Where-Object { $_.Name -notin $exclude } | ForEach-Object {
-    Copy-Item $_.FullName (Join-Path $installDir $_.Name) -Recurse -Force
+    $dest = Join-Path $installDir $_.Name
+    if ($_.PSIsContainer) {
+        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
+        Copy-Item $_.FullName $dest -Recurse -Force
+    } else {
+        Copy-Item $_.FullName $dest -Force
+    }
 }
 Write-Host "[*] copiado para $installDir"
 

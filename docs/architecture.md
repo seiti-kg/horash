@@ -16,8 +16,9 @@ O horash é uma UI web local servida por um processo Python. Não há framework 
                ▼
 ┌──────────────────────────────┐       ┌──────────────────┐
 │ src/server.py                │──────▶│ VirusTotal API   │
-│ 127.0.0.1:8765               │       │ (hash only)      │
+│ 127.0.0.1 (preferida 8765)   │       │ (hash only)      │
 │  - /ping /health/scan        │       └──────────────────┘
+│  - porta real no console     │
 │  - /open /vt-scrape          │
 │  - POST /scan                │       ┌──────────────────┐
 └──────────────┬───────────────┘──────▶│ vt_scrape.py     │
@@ -88,8 +89,8 @@ horash/
 
 ### `src/main.py`
 
-- Verifica se a porta 8765 está ocupada. Se estiver, tenta abrir `http://localhost:8765` no navegador e sai.
-- Sobe `server.ThreadedTCPServer` em uma thread daemon.
+- Chama `server.create_server()`: tenta a porta preferida 8765 e, se o bind falhar (ocupada ou faixa reservada do Windows), usa a porta 0 (efêmera).
+- Sobe `server.ThreadedTCPServer` em uma thread daemon e usa a porta real retornada.
 - Espera o servidor aceitar conexão (até 10 s).
 - Tenta `pywebview`/WebView2 com janela 1120×760 (mínimo 900×600, texto selecionável).
 - Se o pywebview falhar, abre o navegador padrão e mantém o processo vivo.

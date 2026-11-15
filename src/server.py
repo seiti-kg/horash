@@ -2,7 +2,7 @@
 """
 server.py - Servidor local do horash (hash + VirusTotal + ClamAV/YARA)
 
-Roda em http://localhost:8765, SOMENTE em loopback.
+Roda em loopback (porta preferida 8765; fallback efemero se reservada).
 - Serve a UI em web/
 - /open?hash=<sha256> abre o VirusTotal em aba anonima via vt_incognito.py
 - /scan recebe bytes, grava temp, roda ClamAV/YARA e apaga o temp
@@ -309,6 +309,21 @@ class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     daemon_threads = True
 
 
+def create_server(host=None, port=None):
+    """Tenta a porta preferida; se estiver reservada/ocupada, usa uma efemera.
+
+    No Windows, faixas de portas reservadas por Hyper-V/WinNAT fazem o bind
+    falhar com WinError 10013 mesmo sem nenhum listener. Nesse caso a porta 0
+    deixa o SO escolher uma porta livre, e a UI usa URLs relativas.
+    """
+    bind_host = host or HOST
+    bind_port = PORT if port is None else port
+    try:
+        return ThreadedTCPServer((bind_host, bind_port), Handler)
+    except OSError:
+        return ThreadedTCPServer((bind_host, 0), Handler)
+
+
 if __name__ == "__main__":
     os.chdir(DIRECTORY)
     try:
@@ -321,8 +336,9 @@ if __name__ == "__main__":
             print("[*] YARA rules: NAO ENCONTRADAS (rode tools/install_yara.ps1)")
     except Exception as e:
         print(f"[*] scanner check falhou: {e}")
-    with ThreadedTCPServer((HOST, PORT), Handler) as httpd:
-        print(f"[*] horash {VERSION} rodando em http://localhost:{PORT} (loopback)")
+    with create_server() as httpd:
+        actual_port = httpd.server_address[1]
+        print(f"[*] horash {VERSION} rodando em http://127.0.0.1:{actual_port} (loopback)")
         print(f"[*] pasta: {DIRECTORY}")
         print("[*] endpoints: /ping /health/scan /open?hash= /vt-scrape?hash= /scan (POST)")
         print("[*] deixe esta janela aberta; Ctrl+C para parar.")

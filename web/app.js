@@ -461,7 +461,7 @@ async function scanLocal(id){
   try{
     const xhr = new XMLHttpRequest();
     const prom = new Promise((resolve, reject)=>{
-      xhr.open('POST', 'http://localhost:8765/scan');
+      xhr.open('POST', '/scan');
       xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
       xhr.onload = ()=>{
         if(xhr.status>=200 && xhr.status<300){
@@ -512,7 +512,7 @@ function openVTIncognito(hash){
   let fallbackWin = null;
   try{ fallbackWin = window.open('about:blank', '_blank'); }catch(e){ fallbackWin=null; }
   // Tenta server
-  fetch(`http://localhost:8765/open?hash=${hash}`, {method:'GET'}).then(async res=>{
+  fetch(`/open?hash=${hash}`, {method:'GET'}).then(async res=>{
     if(res.ok){
       const j=await res.json().catch(()=>({}));
       if(fallbackWin && !fallbackWin.closed) try{ fallbackWin.close(); }catch(e){}
@@ -544,11 +544,11 @@ function openVTIncognito(hash){
 }
 function openAllVTIncognito(){
   // Para múltiplos, usa server sequencial (não precisa gesto) — abre via Python, não via window
-  fetch(`http://localhost:8765/ping`).then(r=>{
+  fetch(`/ping`).then(r=>{
     if(r.ok){
       (async()=>{
         for(const f of files.filter(x=>x.hash)){
-          try{ await fetch(`http://localhost:8765/open?hash=${f.hash}`); }catch(e){}
+          try{ await fetch(`/open?hash=${f.hash}`); }catch(e){}
           await new Promise(rr=>setTimeout(rr, 400));
         }
         showToast(`✅ ${files.filter(f=>f.hash).length} links em anônimo via server!`);
@@ -586,7 +586,7 @@ async function scrapeVTOne(id){
   if(f.size>650*1024*1024) return;
   f.vt = { loading:true, via:'playwright' }; render();
   try{
-    const res = await fetch(`http://localhost:8765/vt-scrape?hash=${f.hash}`);
+    const res = await fetch(`/vt-scrape?hash=${f.hash}`);
     const data = await res.json();
     if(!res.ok || data.error && !data.stats) throw new Error(data.error || `HTTP ${res.status}`);
     if(data.stats){
@@ -671,7 +671,7 @@ async function checkServerStatus(){
   const txt = document.getElementById('serverStatusText');
   if(!txt) return;
   try{
-    const res = await fetch(`http://localhost:8765/ping`, { method: 'GET' });
+    const res = await fetch(`/ping`, { method: 'GET' });
     if(res.ok){
       txt.textContent = 'Servidor ON — VT anonimo e Scan Local ativos';
       dot.classList.add('on'); dot.classList.remove('off');
@@ -684,7 +684,7 @@ async function checkServerStatus(){
 async function checkLocalHealth(){
   if(!localHealthEl) return;
   try{
-    const res = await fetch(`http://localhost:8765/health/scan`);
+    const res = await fetch(`/health/scan`);
     if(!res.ok) throw new Error();
     const j = await res.json();
     const clam = j.clamav_available ? '✅ ClamAV OK' : '❌ ClamAV OFF';

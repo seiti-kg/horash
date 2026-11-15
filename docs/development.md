@@ -18,7 +18,7 @@ python -m playwright install chromium
 
 python src/main.py                 # app com janela pywebview
 # ou:
-python src/server.py               # só o servidor; abra http://localhost:8765
+python src/server.py               # só o servidor; use a porta impressa (preferida 8765)
 # ou, no Explorer:
 horash.bat
 ```

@@ -2,7 +2,7 @@
 
 [← Uso](../usage.md) · [README](../../README.md) · [Arquitetura →](../architecture.md)
 
-O servidor local escuta **somente em `127.0.0.1:8765`** e serve a UI em `web/`. Não há autenticação: qualquer processo local consegue chamar a API. A proteção existente é contra requests vindos de páginas web (CSRF/DNS rebinding), não contra malware local.
+O servidor local escuta **somente em loopback** (porta preferida `8765`; se ela estiver ocupada/reservada, o app usa uma porta efêmera) e serve a UI em `web/`. Os exemplos abaixo usam 8765; troque pela porta impressa no console se for diferente. Não há autenticação: qualquer processo local consegue chamar a API. A proteção existente é contra requests vindos de páginas web (CSRF/DNS rebinding), não contra malware local.
 
 ## Rotas
 

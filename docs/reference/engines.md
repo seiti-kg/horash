@@ -111,7 +111,7 @@ Status possíveis por engine: `clean`, `infected`, `skipped`, `unavailable`, `er
 Com o app aberto:
 
 ```ps1
-curl.exe http://127.0.0.1:8765/health/scan
+curl.exe http://127.0.0.1:8765/health/scan   # use a porta impressa se for diferente
 ```
 
 No checkout:

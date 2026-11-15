@@ -13,7 +13,7 @@ O horash faz triagem local de arquivos em lote no Windows:
 - **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
 - **UI nativa** — pywebview/WebView2, com fallback para o navegador; tabela compacta e painel de detalhes do arquivo selecionado.
 - **Instalação sem `.exe`** — `install.ps1` baixa o código de `main`, instala dependências, Python (se faltar), Chromium, ClamAV e YARA.
-- **Servidor loopback-only** — `127.0.0.1:8765`, sem persistência e sem telemetria.
+- **Servidor loopback-only** — `127.0.0.1` (porta preferida 8765, com fallback efêmero), sem persistência e sem telemetria.
 
 Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md](reference/endpoints.md). Engines: [reference/engines.md](reference/engines.md).
 
@@ -26,7 +26,7 @@ Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md
 | Plataforma | Windows 10/11 x64. |
 | Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
 | Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
-| Testes | `unittest` da stdlib; 50 testes no estado atual, com engines mockados. |
+| Testes | `unittest` da stdlib; 51 testes no estado atual, com engines mockados. |
 | Maturidade | Beta; sem assinatura de código e sem canal stable/beta separado. |
 
 Atualize esta seção ao taguear uma release.
@@ -66,9 +66,9 @@ Atualize esta seção ao taguear uma release.
 ### Limites de plataforma e sessão
 
 - **Windows 10/11 x64.** Servidor, engines e instaladores são específicos de Windows.
-- **Porta fixa `8765`.** Se estiver ocupada, o `main.py` não sobe outro servidor; tenta abrir a instância existente no navegador.
+- **Porta preferida 8765.** Se estiver ocupada ou reservada pelo Windows, o app usa uma porta efêmera; a UI usa URLs relativas e continua funcionando.
 - **Sem persistência.** Bandeja e API key vivem na memória e são limpas em `beforeunload`. Recarregar/fechar a página perde o estado e exige reselecionar os arquivos para o scan local.
-- **O servidor não tem autenticação.** Qualquer processo local pode chamar `127.0.0.1:8765`. A validação de `Host`/`Origin`/`Sec-Fetch-Site` protege contra páginas web, não contra código local malicioso.
+- **O servidor não tem autenticação.** Qualquer processo local pode chamar a porta loopback ativa. A validação de `Host`/`Origin`/`Sec-Fetch-Site` protege contra páginas web, não contra código local malicioso.
 - **O `clamd` local escuta em `127.0.0.1:33110`** enquanto o app está aberto e também não tem autenticação. `HORASH_CLAMD=0` desativa o daemon e usa `clamscan`.
 - **Temporário não é apagado com segurança.** O `finally` remove o arquivo, mas uma queda do processo pode deixá-lo em `%TEMP%`, e o conteúdo pode ser recuperável no disco.
 - **Sem assinatura de código.** O `.exe` do PyInstaller pode gerar falso positivo; prefira `install.ps1`/`horash.bat`.
