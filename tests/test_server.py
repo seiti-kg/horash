@@ -59,6 +59,20 @@ class ServerTests(unittest.TestCase):
         finally:
             real.server_close()
 
+    def test_create_server_does_not_share_bound_port(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        port = sock.getsockname()[1]
+        try:
+            httpd = server.create_server(port=port)
+            try:
+                self.assertNotEqual(httpd.server_address[1], port)
+            finally:
+                httpd.server_close()
+        finally:
+            sock.close()
+
     def test_ping(self):
         status, body = self.request("GET", "/ping")
         self.assertEqual(status, 200)

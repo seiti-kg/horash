@@ -85,6 +85,7 @@ function vtBadgeCompact(stats){
 
 function localBadgeCompact(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
+  if(local.queued) return '<span class="vt-badge vt-unknown">na fila</span>';
   if(local.skipped) return '<span class="vt-badge vt-unknown">VT</span>';
   if(local.loading){
     const pct = local.uploadProgress!=null ? Math.round(local.uploadProgress*100) : 30;
@@ -100,6 +101,7 @@ function fileTone(f){
   if(f.status==='hashing') return 'hashing';
   if(f.status==='error') return 'red';
   if(f.local?.infected) return 'red';
+  if(f.local?.queued) return 'yellow';
   if(f.vt?.stats && (f.vt.stats.malicious||0) > 3) return 'red';
   if(f.vt?.stats && ((f.vt.stats.malicious||0) + (f.vt.stats.suspicious||0)) > 0) return 'yellow';
   if(f.local?.error || f.local?.complete === false) return 'yellow';
@@ -209,6 +211,7 @@ function formatMs(ms){
 }
 function localBadge(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
+  if(local.queued) return '<span class="vt-badge vt-unknown">⏳ na fila</span><div class="vt-detail">Aguardando um dos 2 slots de scan local.</div>';
   if(local && local.skipped) return '<span class="vt-badge vt-unknown" style="opacity:0.7">— VT usado</span><div class="vt-detail">Scan local não necessário (VT OK)</div>';
   if(local.loading){
     const elapsed = local.startTime ? ((Date.now()-local.startTime)/1000).toFixed(1) : '0.0';
@@ -232,6 +235,7 @@ function localBadge(local){
 function statusText(f){
   if(f.status==='hashing') return `hash ${Math.round((f.progress||0)*100)}%`;
   if(f.status==='error') return 'erro no hash';
+  if(f.local?.queued) return 'na fila do scan local';
   if(f.local?.infected) return 'infectado';
   if(f.local?.error || f.local?.complete === false) return 'parcial';
   if((f.vt?.stats?.malicious||0) + (f.vt?.stats?.suspicious||0) > 0) return 'detectado';
@@ -469,6 +473,8 @@ function enqueueScan(id){
   }
   if(entry.local?.loading) return Promise.resolve();
   queuedScanIds.add(id);
+  entry.local = { queued: true, id: id };
+  if(isSelecting) pendingRender = true; else render();
   return new Promise(resolve=>{
     scanQueue.push({id, resolve});
     pumpScanQueue();

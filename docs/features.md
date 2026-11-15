@@ -26,7 +26,7 @@ Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md
 | Plataforma | Windows 10/11 x64. |
 | Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
 | Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
-| Testes | `unittest` da stdlib; 53 testes no estado atual, com engines mockados. |
+| Testes | `unittest` da stdlib; 54 testes no estado atual, com engines mockados. |
 | Maturidade | Beta; sem assinatura de código e sem canal stable/beta separado. |
 
 Atualize esta seção ao taguear uma release.
