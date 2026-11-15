@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>horash — opções de UI</title>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  :root{
+    --bg:var(--background,#141417);--surface:var(--card,#1A1A1E);
+    --surface-2:var(--secondary,#212126);--surface-3:var(--border,#292930);
+    --border:var(--border,#35353C);--border-2:var(--border,#45454E);
+    --text:var(--foreground,#F0F0F2);--text-2:var(--muted-foreground,#B6B6BE);
+    --muted:var(--muted-foreground,#85858E);--red:var(--destructive,#E5484D);
+    --yellow:var(--warning,#D9A53F);--green:var(--success,#63B37A);
+    --ease:cubic-bezier(.16,1,.3,1);
+  }
+  body{
+    font-family:ui-monospace,SFMono-Regular,'Cascadia Mono',Consolas,'Liberation Mono',monospace;
+    font-size:13px;line-height:1.5;background:var(--bg);color:var(--text);
+    -webkit-font-smoothing:antialiased;padding:24px 24px 56px;
+  }
+  button,input{font:inherit}
+  button{cursor:pointer}
+  code,.mono{font-family:inherit}
+  .page{max-width:1180px;margin:0 auto}
+  .page-head{display:flex;justify-content:space-between;align-items:flex-end;gap:18px;flex-wrap:wrap;padding-bottom:18px;border-bottom:1px solid var(--border)}
+  .brand{display:flex;align-items:center;gap:10px}
+  .mark{width:28px;height:28px;display:grid;place-items:center;border:1px solid var(--border-2);border-radius:4px;font-weight:700;font-size:15px;background:var(--surface)}
+  .brand b{letter-spacing:3px;font-size:12px}
+  .muted{color:var(--muted)}
+  .small{font-size:11px}
+  h1{font-size:18px;letter-spacing:-.3px;margin:20px 0 4px}
+  .lede{color:var(--text-2);max-width:720px;font-size:12px}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin:22px 0 14px}
+  .tab{border:1px solid var(--border);background:var(--surface);color:var(--muted);padding:10px 14px;border-radius:4px;text-align:left;transition:.15s var(--ease)}
+  .tab b{display:block;color:var(--text-2);font-size:11px;letter-spacing:.6px}
+  .tab span{display:block;font-size:10px;color:var(--muted);margin-top:3px}
+  .tab.active{border-color:var(--text-2);background:var(--surface-2)}
+  .tab.active b{color:var(--text)}
+  .view{display:none}
+  .view.active{display:block;animation:fade .2s var(--ease)}
+  @keyframes fade{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:none}}
+  .summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:10px 0}
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chip{font-size:10px;border:1px solid var(--border);border-radius:999px;padding:4px 9px;color:var(--text-2);background:var(--surface)}
+  .chip b{color:var(--text)}
+  .chip.red{border-color:rgba(229,72,77,.45);color:var(--red)}
+  .chip.yellow{border-color:rgba(217,165,63,.45);color:var(--yellow)}
+  .search{background:var(--surface);border:1px solid var(--border);color:var(--text);border-radius:4px;padding:7px 10px;font-size:11px;width:190px;outline:none}
+  .search:focus{border-color:var(--border-2)}
+  .badge{display:inline-block;font-size:10px;line-height:1;letter-spacing:.3px;padding:5px 7px;border:1px solid var(--border-2);border-radius:3px;white-space:nowrap;color:var(--text-2)}
+  .badge.red{border-color:rgba(229,72,77,.55);color:var(--red)}
+  .badge.yellow{border-color:rgba(217,165,63,.55);color:var(--yellow)}
+  .badge.green{border-color:rgba(99,179,122,.5);color:var(--green)}
+  .badge.muted{border-style:dashed;color:var(--muted)}
+  .badge.solid{background:var(--text);color:var(--bg);border-color:var(--text)}
+  .split{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:12px;border:1px solid var(--border);border-radius:4px;overflow:hidden;background:var(--surface)}
+  .list-pane{min-width:0;max-height:540px;overflow:auto}
+  .thead,.row{display:grid;grid-template-columns:minmax(150px,1.5fr) minmax(90px,1fr) 116px 112px 22px;gap:10px;align-items:center;padding:10px 12px}
+  .thead{position:sticky;top:0;z-index:2;background:var(--surface-2);border-bottom:1px solid var(--border);font-size:9px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted)}
+  .row{border-bottom:1px solid var(--border);cursor:pointer;transition:background .12s var(--ease)}
+  .row:last-child{border-bottom:none}
+  .row:hover{background:var(--surface-2)}
+  .row.selected{background:var(--surface-2);box-shadow:inset 2px 0 0 var(--text)}
+  .name{font-size:12px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .sub{font-size:10px;color:var(--muted);margin-top:2px}
+  .status-dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--muted);margin-right:6px;vertical-align:1px}
+  .status-dot.red{background:var(--red)}
+  .status-dot.yellow{background:var(--yellow)}
+  .status-dot.green{background:var(--green)}
+  .hash-short{font-size:10px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .chev{color:var(--muted);font-size:12px;text-align:right}
+  .inspector{border-left:1px solid var(--border);background:var(--surface);max-height:540px;overflow:auto;padding:16px}
+  .empty{color:var(--muted);font-size:11px;padding:24px 0;text-align:center}
+  .detail-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;padding-bottom:12px;border-bottom:1px solid var(--border)}
+  .detail-head h2{font-size:13px;line-height:1.4;word-break:break-all}
+  .detail-head .mono{word-break:break-all;line-height:1.5}
+  .eyebrow{font-size:9px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);margin-bottom:5px}
+  .detail-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+  .btn{font-size:10px;border:1px solid var(--border-2);background:transparent;color:var(--text-2);border-radius:3px;padding:5px 8px;transition:.12s var(--ease)}
+  .btn:hover{color:var(--text);border-color:var(--text-2)}
+  .btn.primary{background:var(--text);color:var(--bg);border-color:var(--text)}
+  .card{border:1px solid var(--border);background:var(--bg);border-radius:4px;padding:12px;margin-top:12px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px}
+  .card-head b{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--text-2)}
+  .stats{font-size:10px;color:var(--muted);line-height:1.7}
+  .section-label{font-size:9px;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted);margin:12px 0 6px}
+  .reason{display:flex;gap:7px;align-items:flex-start;font-size:10px;line-height:1.6;color:var(--text-2);padding:4px 0;border-bottom:1px dashed rgba(69,69,78,.45)}
+  .reason:last-child{border-bottom:none}
+  .reason .dot{width:5px;height:5px;border-radius:50%;background:var(--red);margin-top:5px;flex:none}
+  .reason b{color:var(--text);font-weight:500}
+  .warnbox{border:1px solid rgba(217,165,63,.4);background:rgba(217,165,63,.06);color:var(--yellow);padding:8px 9px;border-radius:3px;font-size:10px;line-height:1.6;margin-top:8px}
+  .local-line{display:flex;align-items:center;gap:8px;font-size:11px;margin-bottom:6px}
+  .bars{display:grid;gap:5px;margin-top:8px}
+  .bar-row{display:grid;grid-template-columns:78px 1fr 28px;gap:7px;align-items:center;font-size:9px;color:var(--muted)}
+  .bar{height:4px;background:var(--surface-3);border-radius:2px;overflow:hidden}
+  .bar > i{display:block;height:100%;background:var(--text-2)}
+  .bar.red > i{background:var(--red)}
+  .bar.yellow > i{background:var(--yellow)}
+  details{margin-top:8px}
+  summary{cursor:pointer;font-size:10px;color:var(--muted)}
+  .engine-list{font-size:10px;color:var(--muted);line-height:1.7;margin-top:6px}
+  .acc{display:grid;gap:7px;margin-top:10px;max-height:560px;overflow:auto;padding-right:4px}
+  .acc-item{border:1px solid var(--border);border-radius:4px;background:var(--surface);overflow:hidden}
+  .acc-head{display:grid;grid-template-columns:minmax(150px,1.5fr) 116px 112px 22px;gap:10px;align-items:center;padding:11px 12px;cursor:pointer}
+  .acc-head:hover{background:var(--surface-2)}
+  .acc-body{display:none;border-top:1px solid var(--border);padding:0 12px 14px;background:var(--surface)}
+  .acc-item.open .acc-body{display:block}
+  .acc-item.open .chev{transform:rotate(90deg)}
+  .acc-body .inspector{padding:4px 0 0;border:0;max-height:none}
+  .dense-table{border:1px solid var(--border);border-radius:4px;overflow:auto;max-height:500px;background:var(--surface)}
+  .dense-row{display:grid;grid-template-columns:minmax(150px,1.5fr) 112px 112px 88px 70px;gap:10px;align-items:center;padding:9px 12px;border-bottom:1px solid var(--border);font-size:11px}
+  .dense-row:last-child{border-bottom:none}
+  .dense-row:hover{background:var(--surface-2)}
+  .dense-row .name{font-size:11px}
+  .dense-row .btn{padding:4px 7px;font-size:9px}
+  .sumcards{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0}
+  .sumcard{border:1px solid var(--border);background:var(--surface);border-radius:4px;padding:10px 12px}
+  .sumcard b{display:block;font-size:18px;letter-spacing:-.5px}
+  .sumcard span{font-size:9px;color:var(--muted);letter-spacing:.8px;text-transform:uppercase}
+  .modal{position:fixed;inset:0;background:rgba(10,10,12,.72);display:none;place-items:center;padding:22px;z-index:50}
+  .modal.open{display:grid}
+  .modal-card{width:min(760px,100%);max-height:680px;overflow:auto;background:var(--surface);border:1px solid var(--border-2);border-radius:4px;padding:16px;box-shadow:0 24px 80px rgba(0,0,0,.5)}
+  .modal-top{display:flex;justify-content:space-between;gap:10px;align-items:center;margin-bottom:8px}
+  .modal-top b{font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted)}
+  .x{border:1px solid var(--border-2);background:transparent;color:var(--muted);width:24px;height:24px;border-radius:3px}
+  .compare{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:18px}
+  .compare div{border:1px solid var(--border);border-radius:4px;background:var(--surface);padding:10px 12px;font-size:10px;color:var(--muted);line-height:1.7}
+  .compare b{display:block;color:var(--text-2);font-size:10px;letter-spacing:.6px;margin-bottom:3px}
+  .choice{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;padding:10px 12px;border:1px dashed var(--border-2);border-radius:4px;background:var(--surface);font-size:10px;color:var(--muted)}
+  .choice strong{color:var(--text-2);font-weight:500}
+  .choice-actions{display:flex;gap:5px;flex-wrap:wrap}
+  @media(max-width:900px){
+    body{padding:16px 12px 40px}
+    .thead{display:none}
+    .row{grid-template-columns:minmax(140px,1fr) 108px 18px}
+    .row .local{display:none}
+    .acc-head{grid-template-columns:minmax(110px,1.3fr) 96px 88px 18px}
+    .dense-row{grid-template-columns:minmax(130px,1.4fr) 108px 100px 70px}
+    .dense-status{display:none}
+    .row .hash-short,.acc-head .hash-short,.dense-row .hash-short{display:none}
+    .sumcards{grid-template-columns:repeat(2,1fr)}
+    .compare{grid-template-columns:1fr}
+  }
+  @media(max-width:700px){
+    .split{grid-template-columns:1fr}
+    .inspector{border-left:0;border-top:1px solid var(--border);max-height:none}
+  }
+  @media(max-width:560px){
+    .row,.acc-head{grid-template-columns:minmax(120px,1.5fr) 104px 22px}
+    .dense-row{grid-template-columns:minmax(120px,1.5fr) 104px 70px}
+    .row .badge,.acc-head .badge,.dense-row .badge{font-size:9px}
+    .row .local,.acc-head .local,.dense-row .local{display:none}
+    .detail-head{flex-direction:column}
+  }
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="page-head">
+    <div class="brand"><span class="mark">h</span><b>HORASH</b><span class="muted small">/ ui review</span></div>
+    <div class="muted small">dados fictícios · 15 arquivos · 3 infectados · 3 parciais</div>
+  </header>
+
+  <h1>Uma lista densa, detalhe sob demanda.</h1>
+  <p class="lede">Três formas de manter a página curta quando entram muitos arquivos. Em todas, os 3 motivos do VirusTotal aparecem completos no detalhe — não apenas o primeiro.</p>
+
+  <div class="tabs" role="tablist" aria-label="Opções de interface">
+    <button class="tab active" data-view="a" role="tab" aria-selected="true"><b>A · Inspector lateral</b><span>tabela + painel fixo</span></button>
+    <button class="tab" data-view="b" role="tab" aria-selected="false"><b>B · Acordeão compacto</b><span>um detalhe por vez</span></button>
+    <button class="tab" data-view="c" role="tab" aria-selected="false"><b>C · Tabela + modal</b><span>máxima densidade</span></button>
+  </div>
+
+  <section class="view active" id="view-a">
+    <div class="summary">
+      <div class="chips"><span class="chip"><b>15</b> arquivos</span><span class="chip red"><b>3</b> infectados</span><span class="chip yellow"><b>3</b> parciais</span><span class="chip"><b>1</b> pendente</span></div>
+      <input class="search" id="filter-a" placeholder="filtrar arquivo…" aria-label="Filtrar arquivos">
+    </div>
+    <div class="split">
+      <div class="list-pane">
+        <div class="thead"><span>arquivo</span><span>sha-256</span><span>virustotal</span><span>scan local</span><span></span></div>
+        <div id="rows-a"></div>
+      </div>
+      <aside class="inspector" id="inspector-a" aria-live="polite"></aside>
+    </div>
+    <div class="compare">
+      <div><b>Melhor para</b>comparar arquivos e manter o contexto da lista.</div>
+      <div><b>Limitação</b>precisa de ~360 px extras; no mobile vira painel abaixo.</div>
+      <div><b>Altura</b>fixa em 540 px; a lista rola, a página não cresce.</div>
+    </div>
+  </section>
+
+  <section class="view" id="view-b">
+    <div class="summary">
+      <div class="chips"><span class="chip"><b>15</b> arquivos</span><span class="chip red"><b>3</b> infectados</span><span class="chip yellow"><b>3</b> parciais</span><span class="chip"><b>1</b> pendente</span></div>
+      <span class="muted small">clique em uma linha; só um detalhe fica aberto</span>
+    </div>
+    <div class="acc" id="acc-b"></div>
+    <div class="compare">
+      <div><b>Melhor para</b>mobile e leitura sequencial sem painel lateral.</div>
+      <div><b>Limitação</b>não compara dois arquivos ao mesmo tempo.</div>
+      <div><b>Altura</b>cresce só com o detalhe aberto, nunca com todos.</div>
+    </div>
+  </section>
+
+  <section class="view" id="view-c">
+    <div class="sumcards">
+      <div class="sumcard"><b>15</b><span>arquivos</span></div>
+      <div class="sumcard"><b style="color:var(--red)">3</b><span>infectados</span></div>
+      <div class="sumcard"><b style="color:var(--yellow)">3</b><span>parciais</span></div>
+      <div class="sumcard"><b>1</b><span>pendente</span></div>
+    </div>
+    <div class="dense-table">
+      <div class="dense-row" style="position:sticky;top:0;background:var(--surface-2);z-index:2;font-size:9px;letter-spacing:1.1px;text-transform:uppercase;color:var(--muted)"><span>arquivo</span><span>virustotal</span><span>local</span><span>status</span><span></span></div>
+      <div id="rows-c"></div>
+    </div>
+    <div class="compare">
+      <div><b>Melhor para</b>ver o máximo de arquivos sem rolar a página.</div>
+      <div><b>Limitação</b>detalhe exige um clique extra no modal.</div>
+      <div><b>Altura</b>fixa; tabela rola e resumo fica sempre visível.</div>
+    </div>
+  </section>
+
+  <div class="choice">
+    <span id="choice-note"><strong>Escolha uma opção</strong> — o preview não salva nada.</span>
+    <span class="choice-actions">
+      <button class="btn" data-choice="a">Escolher A</button>
+      <button class="btn" data-choice="b">Escolher B</button>
+      <button class="btn" data-choice="c">Escolher C</button>
+    </span>
+  </div>
+</div>
+
+<div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="Detalhes do arquivo">
+  <div class="modal-card">
+    <div class="modal-top"><b>detalhes</b><button class="x" id="modal-close" aria-label="Fechar">×</button></div>
+    <div id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+const FILES = [
+  {
+    name:'relatorio-final.pdf', size:'12.4 MB', hash:'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    vt:{badge:'3 / 75 detectaram', tone:'red', stats:'66 limpos · 3 maliciosos · 0 suspeitos · 1 timeout · 5 não suportado'},
+    local:{badge:'Infectado', tone:'red', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[['Webroot','W32.Trojan.Gen'],['Microsoft','Trojan:Win32/Wacatac.B!ml'],['Kaspersky','HEUR:Trojan.Win32.Generic']],
+    extras:'Timeout: Varist · Não suportado: 5 engines', status:'malicioso'
+  },
+  {
+    name:'backup-2026.zip', size:'48.1 MB', hash:'9f2c4e1a0b7d3c6e8a5f1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcd',
+    vt:{badge:'0 / 72 limpos', tone:'green', stats:'72 limpos · 0 maliciosos · 0 suspeitos'},
+    local:{badge:'Parcial', tone:'yellow', detail:'YARA sem regras · ClamAV limpo'},
+    reasons:[], extras:'YARA: regras não encontradas', status:'parcial'
+  },
+  {
+    name:'driver.sys', size:'3.2 MB', hash:'1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'12 / 75 detectaram', tone:'red', stats:'59 limpos · 12 maliciosos · 1 suspeito · 3 timeout'},
+    local:{badge:'Infectado', tone:'red', detail:'ClamAV: Win.Trojan.Agent · YARA: 2 matches'},
+    reasons:[['ESET','Win32/Agent.Trojan'],['Kaspersky','HEUR:Trojan.Win32.Agent'],['Microsoft','Trojan:Win32/Agent']],
+    extras:'3 timeouts · 1 suspeito', status:'malicioso'
+  },
+  {
+    name:'foto.jpg', size:'2.7 MB', hash:'5d41402abc4b2a76b9719d911017c592a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    vt:{badge:'0 / 74 limpos', tone:'green', stats:'74 limpos · 0 maliciosos'},
+    local:{badge:'Limpo', tone:'green', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[], extras:'', status:'limpo'
+  },
+  {
+    name:'setup.exe', size:'81.6 MB', hash:'7c6a180b36896a0a8c02787eeafb0e4c1d2e3f405162738495a6b7c8d9e0f123',
+    vt:{badge:'0 / 75 limpos', tone:'green', stats:'75 limpos · 0 maliciosos'},
+    local:{badge:'Limpo', tone:'green', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[], extras:'', status:'limpo'
+  },
+  {
+    name:'macro.docm', size:'1.1 MB', hash:'2c624232cdd221771294dfbb310aca000a0b6ac8d1e2f30415263748596a7b8c',
+    vt:{badge:'5 / 75 detectaram', tone:'red', stats:'70 limpos · 5 maliciosos'},
+    local:{badge:'Infectado', tone:'red', detail:'YARA: Office_Macro_Suspicious'},
+    reasons:[['BitDefender','Trojan.Macro.Agent'],['Microsoft','Trojan:Win32/Macro'],['Sophos','Troj/DocDl-A']],
+    extras:'', status:'malicioso'
+  },
+  {
+    name:'payload.bin', size:'2.4 GB', hash:'4a8a08f09d37b73795649038408b5f33a1b2c3d4e5f60718293a4b5c6d7e8f90',
+    vt:{badge:'N/A · >650 MiB', tone:'muted', stats:'VirusTotal não consultado'},
+    local:{badge:'Parcial', tone:'yellow', detail:'ClamAV ignorado (>2000 MiB) · YARA limpo'},
+    reasons:[], extras:'Para cobertura completa, reduza o arquivo ou use outro engine.', status:'parcial'
+  },
+  {
+    name:'script.ps1', size:'14 KB', hash:'aab3238922bcc25a6f606eb525ffdc560a0b6ac8d1e2f30415263748596a7b8c',
+    vt:{badge:'0 / 68 limpos', tone:'green', stats:'68 limpos · 0 maliciosos'},
+    local:{badge:'Limpo', tone:'green', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[], extras:'', status:'limpo'
+  },
+  {
+    name:'installer.msi', size:'712 MB', hash:'c1f0e3d2b4a5968778695a4b3c2d1e0f1a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'N/A · >650 MiB', tone:'muted', stats:'VirusTotal não consultado'},
+    local:{badge:'Limpo', tone:'green', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[], extras:'', status:'limpo'
+  },
+  {
+    name:'unknown.dll', size:'6.8 MB', hash:'d41d8cd98f00b204e9800998ecf8427e1a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'Não encontrado', tone:'muted', stats:'Arquivo novo no VT · consulta por hash'},
+    local:{badge:'Limpo', tone:'green', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[], extras:'0 engines retornaram resultado para este hash.', status:'limpo'
+  },
+  {
+    name:'archive.7z', size:'23.9 MB', hash:'827ccb0eea8a706c4c34a16891f84e7b1a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'1 / 74 suspeito', tone:'yellow', stats:'73 limpos · 0 maliciosos · 1 suspeito'},
+    local:{badge:'Parcial', tone:'yellow', detail:'YARA sem regras · ClamAV limpo'},
+    reasons:[], extras:'Suspeito: 1 engine · YARA: regras não encontradas', status:'parcial'
+  },
+  {
+    name:'sandbox.log', size:'92 KB', hash:'25f9e794323b453885f5181f1b624d0b1a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'0 / 70 limpos', tone:'green', stats:'70 limpos · 0 maliciosos'},
+    local:{badge:'Limpo', tone:'green', detail:'ClamAV + YARA · ambos concluíram'},
+    reasons:[], extras:'', status:'limpo'
+  },
+  {
+    name:'firmware.bin', size:'134 MB', hash:'6c3b9d2a1e4f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'0 / 72 limpos', tone:'green', stats:'72 limpos · 0 maliciosos'},
+    local:{badge:'Parcial', tone:'yellow', detail:'ClamAV time out · YARA limpo'},
+    reasons:[], extras:'ClamAV: timeout (>600 s) · YARA: limpo', status:'parcial'
+  },
+  {
+    name:'probe.exe', size:'240 KB', hash:'c4ca4238a0b923820dcc509a6f75849b1a2b3c4d5e6f708192a3b4c5d6e7f809',
+    vt:{badge:'3 / 75 detectaram', tone:'red', stats:'72 limpos · 3 maliciosos'},
+    local:{badge:'Infectado', tone:'red', detail:'ClamAV: Win.Test.EICAR'},
+    reasons:[['Webroot','W32.Trojan.Gen'],['Microsoft','Trojan:Win32/Wacatac.B!ml'],['Kaspersky','HEUR:Trojan.Win32.Generic']],
+    extras:'', status:'malicioso'
+  },
+  {
+    name:'hash.txt', size:'0 B', hash:'—', vt:{badge:'Pendente', tone:'muted', stats:'aguardando hash'}, local:{badge:'Pendente', tone:'muted', detail:'0 B não é aceito pelo /scan'}, reasons:[], extras:'', status:'pendente'
+  }
+];
+
+const $ = (s, r=document) => r.querySelector(s);
+const $$ = (s, r=document) => [...r.querySelectorAll(s)];
+
+function badge(tone, label){
+  return `<span class="badge ${tone}">${label}</span>`;
+}
+
+function statusDot(tone){
+  return `<span class="status-dot ${tone}" title="${tone}"></span>`;
+}
+
+function vtShort(f){
+  return f.vt.badge
+    .replace(' detectaram','')
+    .replace(' limpos','')
+    .replace(' · >650 MiB','')
+    .replace('Não encontrado','?');
+}
+
+function detailHTML(f){
+  const reasons = f.reasons.length
+    ? f.reasons.map(([engine, result]) => `<div class="reason"><span class="dot"></span><div><b>${engine}</b> → ${result}</div></div>`).join('')
+    : `<div class="muted small" style="padding:6px 0">Nenhum engine marcou este arquivo.</div>`;
+  const localWarn = f.status === 'parcial'
+    ? `<div class="warnbox">Cobertura incompleta: ${f.local.detail}. O resultado não deve ser tratado como “limpo”.</div>` : '';
+  const vtWarn = f.status === 'parcial' && f.reasons.length
+    ? `<div class="warnbox">Há detecção, mas um engine não concluiu; o veredito é parcial.</div>` : '';
+  return `
+    <div class="detail-head">
+      <div><div class="eyebrow">arquivo selecionado</div><h2>${f.name}</h2><div class="mono small muted">${f.size} · ${f.hash}</div></div>
+      <div class="detail-actions">
+        <button class="btn">Copiar hash</button>
+        <button class="btn">VT anônimo</button>
+        <button class="btn primary">Scan local</button>
+      </div>
+    </div>
+    <section class="card">
+      <div class="card-head"><b>VirusTotal</b>${badge(f.vt.tone, f.vt.badge)}</div>
+      <div class="stats">${f.vt.stats}</div>
+      <div class="section-label">Motivos (${f.reasons.length})</div>
+      ${reasons}
+      ${f.extras ? `<details><summary>outros engines</summary><div class="engine-list">${f.extras}</div></details>` : ''}
+      ${vtWarn}
+    </section>
+    <section class="card">
+      <div class="card-head"><b>Scan local</b>${badge(f.local.tone, f.local.badge)}</div>
+      <div class="local-line">${f.local.detail}</div>
+      <div class="bars">
+        <div class="bar-row"><span>ClamAV</span><div class="bar"><i style="width:${f.status==='parcial'?'55':'100'}%"></i></div><span>${f.status==='parcial'?'parcial':'ok'}</span></div>
+        <div class="bar-row"><span>YARA</span><div class="bar yellow"><i style="width:${f.status==='parcial'?'72':'100'}%"></i></div><span>${f.status==='parcial'?'parcial':'ok'}</span></div>
+      </div>
+      ${localWarn}
+    </section>`;
+}
+
+let selectedA = 0;
+
+function renderA(){
+  const q = ($('#filter-a')?.value || '').toLowerCase();
+  const rows = FILES.map((f, i) => ({f, i})).filter(({f}) => f.name.toLowerCase().includes(q));
+  $('#rows-a').innerHTML = rows.map(({f, i}) => `
+    <div class="row ${i===selectedA?'selected':''}" data-index="${i}" tabindex="0">
+      <div><div class="name">${statusDot(f.local.tone)}${f.name}</div><div class="sub">${f.size}</div></div>
+      <div class="hash-short">${f.hash}</div>
+      <div>${badge(f.vt.tone, vtShort(f))}</div>
+      <div class="local">${badge(f.local.tone, f.local.badge)}</div>
+      <div class="chev">›</div>
+    </div>`).join('') || '<div class="empty">Nenhum arquivo corresponde ao filtro.</div>';
+  $$('#rows-a .row').forEach(row => {
+    row.addEventListener('click', () => { selectedA = Number(row.dataset.index); renderA(); });
+    row.addEventListener('keydown', e => { if(e.key==='Enter'||e.key===' '){ e.preventDefault(); row.click(); } });
+  });
+  $('#inspector-a').innerHTML = detailHTML(FILES[selectedA]);
+}
+
+function renderB(){
+  $('#acc-b').innerHTML = FILES.map((f, i) => `
+    <div class="acc-item" data-index="${i}">
+      <div class="acc-head" role="button" tabindex="0">
+        <div><div class="name">${statusDot(f.local.tone)}${f.name}</div><div class="sub">${f.size} · ${f.hash.slice(0,18)}…</div></div>
+        <div>${badge(f.vt.tone, vtShort(f))}</div>
+        <div class="local">${badge(f.local.tone, f.local.badge)}</div>
+        <div class="chev">›</div>
+      </div>
+      <div class="acc-body"><div class="inspector">${detailHTML(f)}</div></div>
+    </div>`).join('');
+  $$('#acc-b .acc-head').forEach(head => {
+    const item = head.parentElement;
+    const open = () => {
+      $$('#acc-b .acc-item.open').forEach(x => x !== item && x.classList.remove('open'));
+      item.classList.toggle('open');
+    };
+    head.addEventListener('click', open);
+    head.addEventListener('keydown', e => { if(e.key==='Enter'||e.key===' '){ e.preventDefault(); open(); } });
+  });
+  const first = $('#acc-b .acc-item');
+  if(first) first.classList.add('open');
+}
+
+function renderC(){
+  $('#rows-c').innerHTML = FILES.map((f, i) => `
+    <div class="dense-row">
+      <div><div class="name">${f.name}</div><div class="sub">${f.size} · ${f.hash.slice(0,14)}…</div></div>
+      <div>${badge(f.vt.tone, f.vt.badge)}</div>
+      <div class="local">${badge(f.local.tone, f.local.badge)}</div>
+      <div class="dense-status muted small">${f.status}</div>
+      <div><button class="btn" data-detail="${i}">Detalhes</button></div>
+    </div>`).join('');
+  $$('#rows-c [data-detail]').forEach(btn => btn.addEventListener('click', () => openModal(Number(btn.dataset.detail))));
+}
+
+function openModal(index){
+  $('#modal-body').innerHTML = detailHTML(FILES[index]);
+  $('#modal').classList.add('open');
+}
+function closeModal(){ $('#modal').classList.remove('open'); }
+
+$$('.tab').forEach(tab => tab.addEventListener('click', () => {
+  $$('.tab').forEach(t => { t.classList.remove('active'); t.setAttribute('aria-selected','false'); });
+  tab.classList.add('active'); tab.setAttribute('aria-selected','true');
+  $$('.view').forEach(v => v.classList.remove('active'));
+  $('#view-' + tab.dataset.view).classList.add('active');
+}));
+
+$$('[data-choice]').forEach(btn => btn.addEventListener('click', () => {
+  const choice = btn.dataset.choice.toUpperCase();
+  $('#choice-note').innerHTML = `<strong>Opção ${choice} marcada.</strong> Me diga “${choice}” para eu implementar no app real.`;
+  $$('[data-choice]').forEach(b => b.classList.remove('primary'));
+  btn.classList.add('primary');
+}));
+
+$('#modal-close').addEventListener('click', closeModal);
+$('#modal').addEventListener('click', e => { if(e.target === $('#modal')) closeModal(); });
+document.addEventListener('keydown', e => { if(e.key === 'Escape') closeModal(); });
+$('#filter-a').addEventListener('input', renderA);
+
+renderA(); renderB(); renderC();
+</script>
+</body>
+</html>

@@ -18,7 +18,7 @@ python -m playwright install chromium
 
 python src/main.py                 # app com janela pywebview
 # ou:
-python src/server.py               # só o servidor; abra http://localhost:8765
+python src/server.py               # só o servidor; use a porta impressa (preferida 8765)
 # ou, no Explorer:
 horash.bat
 ```
@@ -49,9 +49,17 @@ A suíte usa apenas a stdlib (`unittest`). Não exige ClamAV/YARA instalados: os
 - seleção de regras: full vs fallback, `.yarc` mais novo vs fonte;
 - limites: arquivo grande pulado sem subprocesso, binário ausente, regras ausentes;
 - servidor (`tests/test_server.py`): ping, index, Host/Origin/Sec-Fetch-Site, `/scan`, upload vazio/truncado, `/open` e `/vt-scrape` com hash inválido;
+- reconciliação de `stats`/`results` do scrape (`tests/test_vt_scrape.py`);
+- clamd/fallback do ClamAV e execução paralela dos engines (`tests/test_scanner.py`);
 - normalização do `vt_incognito.py`.
 
 Rode também `python -m compileall -q src tests` antes de enviar.
+
+## Variáveis de ambiente
+
+- `HORASH_CLAMD=0`: desativa o daemon e usa `clamscan` (útil para comparar desempenho ou isolar falhas).
+- `HORASH_CLAMD_PORT=33110`: muda a porta local do daemon.
+- `HORASH_OFFLINE=1`: build PyInstaller com ClamAV/YARA embutidos.
 
 ## Lint
 

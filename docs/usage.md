@@ -51,18 +51,19 @@ O download do ClamAV é fixado em 1.5.4 e tem o SHA-256 conferido antes de subst
 ```ps1
 horash                  # instalação via install.ps1 (terminal novo)
 python src/main.py      # checkout de dev: janela pywebview
-python src/server.py    # só o servidor; abra http://localhost:8765
+python src/server.py    # só o servidor; use a URL impressa (preferida http://127.0.0.1:8765)
 horash.bat              # launcher no Explorer (ignora o alias da Store)
 ```
 
-- O `main.py` verifica a porta 8765. Se estiver ocupada, tenta abrir `http://localhost:8765` no navegador em vez de subir outro servidor.
-- O `server.py` sobe apenas em `127.0.0.1:8765` e serve a UI de `web/`.
+- O `main.py` tenta a porta preferida **8765**; se ela estiver ocupada ou reservada pelo Windows, usa uma porta efêmera e abre a URL correta.
+- O `server.py` sobe apenas em loopback e serve a UI de `web/`; a porta real aparece no console.
 - O `horash.bat` usa o diretório do próprio arquivo (não o cwd) e mantém a janela aberta ao sair.
 
 ## Bandeja
 
 - Arraste arquivos para a área de drop, clique em **Selecionar** ou use **Ctrl+V**.
-- Vários arquivos são aceitos; o hash de cada um aparece na tabela.
+- Vários arquivos são aceitos; a tabela é compacta e rola dentro de uma altura fixa.
+- Clique em uma linha para abrir o painel lateral com hash completo, VirusTotal, scan local e ações.
 - **Copiar hashes** copia `nome  hash` por linha.
 - **Limpar** esvazia a bandeja. Fechar ou recarregar a página também limpa tudo (sem `localStorage`).
 - O arquivo precisa continuar na bandeja para o **Scan Local**. Depois de fechar/recarregar, selecione o arquivo de novo.
@@ -104,7 +105,7 @@ O scan local roda quando:
 - o arquivo tem mais de 650 MiB; ou
 - você clica em **Scan Local** (individual ou em lote).
 
-O navegador envia os bytes para `POST http://localhost:8765/scan`; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina.
+O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
 | Resultado | Significado |
 |---|---|
@@ -153,6 +154,8 @@ curl.exe -X POST `
   -H "X-Filename: sample.bin" `
   --data-binary "@sample.bin" `
   http://127.0.0.1:8765/scan
+
+# Se o console mostrar outra porta, troque 8765 por ela.
 ```
 
 ### `src/scanner.py`
@@ -187,8 +190,8 @@ Códigos de saída:
 
 | Comando | Código | Quando |
 |---|---|---|
-| `python src/main.py` | `0` | Janela fechada, ou porta 8765 já ocupada (abre o navegador). |
-| `python src/main.py` | `1` | O servidor não subiu dentro de 10 s. |
+| `python src/main.py` | `0` | Janela fechada. |
+| `python src/main.py` | `1` | O servidor não subiu dentro de 10 s ou não conseguiu abrir socket. |
 | `python src/server.py` | — | Processo de longa duração; `Ctrl+C` encerra. |
 | `horash.bat` | `0` | Python encontrado e app executado. |
 | `horash.bat` | `1` | Nenhum Python real encontrado. |
@@ -277,7 +280,7 @@ O `.exe` não é assinado. Use `horash.bat` ou rode via Python; o `horash.bat` c
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\horash\tools\bootstrap.ps1"
 ```
 
-Verifique também `http://127.0.0.1:8765/health/scan` com o app aberto.
+Verifique também `/health/scan` na URL/porta impressa pelo app.
 
 **O scrape do VirusTotal falha**
 
@@ -289,9 +292,9 @@ python -m playwright install chromium
 
 Para resultado confiável, use uma API key em **Config → VirusTotal API**. Veja [limitações](features.md#limitações-conhecidas).
 
-**A porta 8765 já está em uso**
+**A porta 8765 está ocupada ou reservada**
 
-O `main.py` detecta a porta ocupada e tenta abrir `http://localhost:8765` no navegador em vez de subir outro servidor. Feche a instância antiga ou o processo que está na porta.
+O `main.py` tenta 8765 e, se o bind falhar (porta em uso ou faixa reservada pelo Hyper-V/WinNAT), sobe em uma porta efêmera. Use a URL impressa no console. Se precisar fixar a porta, feche o processo que a usa ou ajuste `PORT` em `src/server.py`.
 
 **Antivírus sinaliza o `horash.exe`**
 

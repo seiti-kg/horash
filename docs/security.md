@@ -4,7 +4,7 @@
 
 ## Modelo de ameaça
 
-O horash é um app local de usuário único. O servidor HTTP não tem autenticação e roda em `127.0.0.1:8765`; qualquer processo ou usuário local consegue chamá-lo. As defesas de `Host`/`Origin`/`Sec-Fetch-Site` existem para impedir que uma página web aberta no navegador faça requests cross-site para o servidor local (CSRF/DNS rebinding), não para conter malware local.
+O horash é um app local de usuário único. O servidor HTTP não tem autenticação e roda em loopback (porta preferida 8765, com fallback efêmero); qualquer processo ou usuário local consegue chamá-lo. As defesas de `Host`/`Origin`/`Sec-Fetch-Site` existem para impedir que uma página web aberta no navegador faça requests cross-site para o servidor local (CSRF/DNS rebinding), não para conter malware local.
 
 O app não é um sandbox: ClamAV e YARA recebem o arquivo temporário e o processo do app tem acesso ao disco do usuário.
 
@@ -22,7 +22,7 @@ O horash **não** faz upload do arquivo ao VirusTotal. A consulta é sempre por 
 
 ## Servidor local
 
-- Escuta somente `127.0.0.1:8765` (`HOST = "127.0.0.1"`).
+- Escuta somente em loopback (`HOST = "127.0.0.1"`), na porta preferida 8765 ou em uma porta efêmera.
 - Rejeita `Host` que não seja `localhost`, `127.0.0.1` ou `::1`.
 - Rejeita `Origin` que não seja local (inclui `null`).
 - Rejeita `Sec-Fetch-Site: cross-site` e `same-site`.
@@ -34,6 +34,19 @@ O horash **não** faz upload do arquivo ao VirusTotal. A consulta é sempre por 
 - A UI e os arquivos estáticos são servidos de `web/`; não há endpoint para ler arquivos arbitrários do disco.
 
 Isso não impede um processo local de chamar a API, ler a resposta ou rodar um scan. Para uso em máquina compartilhada, trate o app como ferramenta de confiança local.
+
+## clamd local
+
+Para evitar recarregar as assinaturas em cada arquivo, o horash sobe um `clamd` próprio na primeira verificação:
+
+- escuta somente em `127.0.0.1:33110`;
+- não tem autenticação; qualquer processo local pode falar com o daemon;
+- o config e o log ficam em `clamav/horash-clamd.conf` e `clamav/horash-clamd.log`;
+- é encerrado ao fechar a janela; se o processo cair, pode ficar rodando até a próxima execução reutilizá-lo;
+- `HORASH_CLAMD=0` desativa o daemon e volta ao `clamscan`;
+- `HORASH_CLAMD_PORT` muda a porta.
+
+O daemon roda com o mesmo usuário do app e lê o arquivo temporário pelo caminho. Ele não amplia o acesso a arquivos além do que o processo do app já tem.
 
 ## Arquivo temporário
 

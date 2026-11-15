@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 main.py - entrypoint horash app (pywebview + fallback browser)
-- sobe server.py em thread em http://localhost:8765
+- sobe server.py em thread (porta preferida 8765; fallback efemero)
 - tenta abrir janela nativa pywebview (WebView2), fallback para navegador
 - uso dev: python src/main.py
 - build: pyinstaller horash.spec
@@ -38,62 +38,56 @@ else:
     server_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server_mod)
 
-PORT = 8765
-HOST = getattr(server_mod, "HOST", "127.0.0.1")
+PREFERRED_PORT = getattr(server_mod, "PORT", 8765)
 
-def is_port_in_use(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        s.bind((HOST, port))
-        s.close()
-        return False
-    except OSError:
-        return True
 
-def wait_server(host="127.0.0.1", port=PORT, timeout=10):
+def wait_server(host="127.0.0.1", port=PREFERRED_PORT, timeout=10):
     start = time.time()
     while time.time() - start < timeout:
         try:
             with socket.create_connection((host, port), timeout=0.5):
                 return True
-        except:
+        except OSError:
             time.sleep(0.15)
     return False
 
-def start_server_blocking():
-    handler = server_mod.Handler
-    httpd = server_mod.ThreadedTCPServer((HOST, PORT), handler)
-    print(f"[*] horash - servidor em http://localhost:{PORT}")
+
+def start_server():
+    httpd = server_mod.create_server()
+    actual_port = httpd.server_address[1]
+    print(f"[*] horash - servidor em http://127.0.0.1:{actual_port}")
     try:
         info = server_mod.check_scanners()
         print(f"[*] clamav: {'ok' if info.get('clamav_available') else 'off'} - {info.get('clamav_path') or 'nao encontrado'}")
         print(f"[*] yara: {'ok' if info.get('yara_available') else 'off'} - {info.get('yara_path') or 'nao encontrado'}")
     except Exception as e:
         print(f"[*] scanner check: {e}")
-    try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        print("\n[*] encerrando...")
-        httpd.shutdown()
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    return httpd, actual_port
+
 
 if __name__ == "__main__":
-    if is_port_in_use(PORT):
-        print(f"[!] porta {PORT} ja em uso, abrindo navegador...")
-        try:
-            webbrowser.open(f"http://localhost:{PORT}")
-        except:
-            pass
-        sys.exit(0)
+    try:
+        httpd, port = start_server()
+    except OSError as e:
+        print(f"[!] falha ao subir servidor: {e}")
+        sys.exit(1)
 
-    # sobe server em thread daemon
-    t = threading.Thread(target=start_server_blocking, daemon=True)
-    t.start()
+    if port != PREFERRED_PORT:
+        print(f"[!] porta {PREFERRED_PORT} indisponivel/reservada; usando {port}")
 
-    if not wait_server():
+    if not wait_server(port=port):
         print("[!] falha ao subir servidor")
         sys.exit(1)
 
-    url = f"http://localhost:{PORT}"
+    url = f"http://127.0.0.1:{port}"
+
+    def shutdown_scanners():
+        try:
+            server_mod.stop_clamd()
+        except Exception:
+            pass
+
     # tenta pywebview (janela nativa)
     try:
         import webview
@@ -111,6 +105,7 @@ if __name__ == "__main__":
         # sem console, sem menu extra
         webview.start()
         print("[*] janela fechada, encerrando...")
+        shutdown_scanners()
         os._exit(0)
     except Exception as e:
         print(f"[!] pywebview falhou ({e}), fallback navegador")
@@ -127,4 +122,5 @@ if __name__ == "__main__":
                 time.sleep(1)
         except KeyboardInterrupt:
             print("\n[*] encerrando...")
+            shutdown_scanners()
             os._exit(0)

@@ -49,6 +49,15 @@ class ServerTests(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_create_server_falls_back_to_ephemeral_port(self):
+        real = server.ThreadedTCPServer(("127.0.0.1", 0), server.Handler)
+        try:
+            with patch.object(server, "ThreadedTCPServer", side_effect=[OSError("reserved"), real]):
+                httpd = server.create_server(port=8765)
+            self.assertIs(httpd, real)
+        finally:
+            real.server_close()
+
     def test_ping(self):
         status, body = self.request("GET", "/ping")
         self.assertEqual(status, 200)

@@ -11,7 +11,7 @@ Um servidor HTTP local aberto em todas as interfaces permitiria acesso de outros
 
 ## Decisão
 
-- O servidor escuta apenas `127.0.0.1:8765`.
+- O servidor escuta apenas em loopback; a porta preferida é 8765, com fallback efêmero se estiver ocupada/reservada.
 - Não há autenticação; a proteção é de origem (`Host`, `Origin`, `Sec-Fetch-Site`) para bloquear requests de páginas web.
 - O estado da UI (bandeja e API key) vive apenas na memória e é limpo em `beforeunload`.
 - O arquivo enviado ao `/scan` é gravado em `%TEMP%` e removido no `finally`; não há persistência intencional.

@@ -8,11 +8,12 @@ O horash faz triagem local de arquivos em lote no Windows:
 
 - **Hash SHA-256 local** — `WebCrypto` abaixo de 50 MiB; `js-sha256` em streaming de 4 MiB acima disso. O arquivo não é enviado ao VT.
 - **Consulta ao VirusTotal por hash** — automática até 650 MiB. Com API key usa a API oficial e mostra `X / N` + logs por engine; sem key usa Playwright no site do VT.
-- **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**.
+- **Logs por engine** — lista todos os motivos de detecção disponíveis. Se o resumo do VT divergir dos detalhes por engine, a UI mostra um aviso em vez de esconder a diferença.
+- **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**. Os engines rodam em paralelo; um `clamd` local reutiliza o banco entre arquivos (a primeira chamada carrega as assinaturas).
 - **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
-- **UI nativa** — pywebview/WebView2, com fallback para o navegador.
+- **UI nativa** — pywebview/WebView2, com fallback para o navegador; tabela compacta e painel de detalhes do arquivo selecionado.
 - **Instalação sem `.exe`** — `install.ps1` baixa o código de `main`, instala dependências, Python (se faltar), Chromium, ClamAV e YARA.
-- **Servidor loopback-only** — `127.0.0.1:8765`, sem persistência e sem telemetria.
+- **Servidor loopback-only** — `127.0.0.1` (porta preferida 8765, com fallback efêmero), sem persistência e sem telemetria.
 
 Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md](reference/endpoints.md). Engines: [reference/engines.md](reference/engines.md).
 
@@ -21,11 +22,11 @@ Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md
 | Item | Estado |
 |---|---|
 | Versão em `main` | `0.4.0-beta` (`src/version.py`). |
-| Última tag publicada | `v0.3.0-beta`. O código de `main` está 15 commits à frente dessa tag. |
+| Última tag publicada | `v0.3.0-beta`. O código de `main` está à frente dessa tag. |
 | Plataforma | Windows 10/11 x64. |
 | Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
 | Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
-| Testes | `unittest` da stdlib; 36 testes no estado atual, com engines mockados. |
+| Testes | `unittest` da stdlib; 51 testes no estado atual, com engines mockados. |
 | Maturidade | Beta; sem assinatura de código e sem canal stable/beta separado. |
 
 Atualize esta seção ao taguear uma release.
@@ -59,14 +60,16 @@ Atualize esta seção ao taguear uma release.
 - **Um engine só nunca dá “Limpo”.** Se ClamAV ou YARA estiver indisponível, o resultado é **Parcial**.
 - **Arquivos muito grandes dependem de espaço em `%TEMP%`.** O `/scan` grava uma cópia temporária do tamanho do arquivo.
 - **Batch é sequencial.** Vários arquivos grandes podem levar minutos; o progresso é por arquivo.
+- **A primeira verificação do ClamAV carrega o banco** (~10–20 s) para o `clamd`. As seguintes reutilizam o banco; um arquivo individual muito grande ainda pode dominar o tempo.
 - **Não há cancelamento de scan em andamento.** Fechar o app/aba interrompe a UI, não necessariamente o subprocesso do engine.
 
 ### Limites de plataforma e sessão
 
 - **Windows 10/11 x64.** Servidor, engines e instaladores são específicos de Windows.
-- **Porta fixa `8765`.** Se estiver ocupada, o `main.py` não sobe outro servidor; tenta abrir a instância existente no navegador.
+- **Porta preferida 8765.** Se estiver ocupada ou reservada pelo Windows, o app usa uma porta efêmera; a UI usa URLs relativas e continua funcionando.
 - **Sem persistência.** Bandeja e API key vivem na memória e são limpas em `beforeunload`. Recarregar/fechar a página perde o estado e exige reselecionar os arquivos para o scan local.
-- **O servidor não tem autenticação.** Qualquer processo local pode chamar `127.0.0.1:8765`. A validação de `Host`/`Origin`/`Sec-Fetch-Site` protege contra páginas web, não contra código local malicioso.
+- **O servidor não tem autenticação.** Qualquer processo local pode chamar a porta loopback ativa. A validação de `Host`/`Origin`/`Sec-Fetch-Site` protege contra páginas web, não contra código local malicioso.
+- **O `clamd` local escuta em `127.0.0.1:33110`** enquanto o app está aberto e também não tem autenticação. `HORASH_CLAMD=0` desativa o daemon e usa `clamscan`.
 - **Temporário não é apagado com segurança.** O `finally` remove o arquivo, mas uma queda do processo pode deixá-lo em `%TEMP%`, e o conteúdo pode ser recuperável no disco.
 - **Sem assinatura de código.** O `.exe` do PyInstaller pode gerar falso positivo; prefira `install.ps1`/`horash.bat`.
 - **Sem atualização automática do app.** Rodar o instalador de novo baixa o `main`; não há canal stable/beta separado.
@@ -74,7 +77,7 @@ Atualize esta seção ao taguear uma release.
 ### Lacunas técnicas conhecidas
 
 - **Fallback `yara-python` não é detectado pelo scanner.** Se nenhum binário oficial do YARA baixar, o instalador grava `yara64.bat`, mas `find_yara()` procura `yara64.exe`, `yara.exe` ou `yara`; o engine pode aparecer indisponível.
-- **Parsing do scrape não tem teste dedicado.** A suíte cobre validação de hash e o endpoint, mas não o parser do DOM/JSON do VT.
+- **Parsing do scrape não tem teste do DOM/Playwright.** A suíte cobre a reconciliação de `stats`/`results` e a validação de hash, mas não a extração real da página do VT.
 - **Sem testes automatizados de UI/navegador.**
 - **Sem lint configurado.** O CI roda `compileall` + `unittest`; veja [desenvolvimento](development.md#lint).
 

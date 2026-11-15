@@ -16,8 +16,9 @@ O horash é uma UI web local servida por um processo Python. Não há framework 
                ▼
 ┌──────────────────────────────┐       ┌──────────────────┐
 │ src/server.py                │──────▶│ VirusTotal API   │
-│ 127.0.0.1:8765               │       │ (hash only)      │
+│ 127.0.0.1 (preferida 8765)   │       │ (hash only)      │
 │  - /ping /health/scan        │       └──────────────────┘
+│  - porta real no console     │
 │  - /open /vt-scrape          │
 │  - POST /scan                │       ┌──────────────────┐
 └──────────────┬───────────────┘──────▶│ vt_scrape.py     │
@@ -88,11 +89,12 @@ horash/
 
 ### `src/main.py`
 
-- Verifica se a porta 8765 está ocupada. Se estiver, tenta abrir `http://localhost:8765` no navegador e sai.
-- Sobe `server.ThreadedTCPServer` em uma thread daemon.
+- Chama `server.create_server()`: tenta a porta preferida 8765 e, se o bind falhar (ocupada ou faixa reservada do Windows), usa a porta 0 (efêmera).
+- Sobe `server.ThreadedTCPServer` em uma thread daemon e usa a porta real retornada.
 - Espera o servidor aceitar conexão (até 10 s).
 - Tenta `pywebview`/WebView2 com janela 1120×760 (mínimo 900×600, texto selecionável).
 - Se o pywebview falhar, abre o navegador padrão e mantém o processo vivo.
+- Antes de encerrar, chama `server_mod.stop_clamd()` para não deixar o daemon do ClamAV rodando.
 
 ### `src/server.py`
 
@@ -107,9 +109,10 @@ horash/
 ### `src/scanner.py`
 
 - Resolve binários em bundle (`sys._MEIPASS`), diretório do exe, cwd, `src/`, PATH e caminhos comuns do Windows.
-- `scan_with_clamav`: limite de 2000 MiB, `clamscan`, timeout de 600 s, parsing de exit code/assinatura.
+- `scan_with_clamav`: limite de 2000 MiB, tenta `clamd`/`clamdscan` e cai para `clamscan`, timeout de 600 s, parsing de exit code/assinatura.
+- `_ensure_clamd`: sobe um daemon local em `127.0.0.1:33110` na primeira verificação, com config gerado em `clamav/horash-clamd.conf`; `stop_clamd` encerra o processo no shutdown.
 - `scan_with_yara`: regras `.yar`/`.yarc`, timeout de 300 s, parsing das linhas de match.
-- `scan_file`: agrega `infected`, `signatures`, `complete`, `warnings`, `summary` e os resultados por engine.
+- `scan_file`: roda os dois engines em paralelo e agrega `infected`, `signatures`, `complete`, `warnings`, `summary` e os resultados por engine.
 
 ### `src/vt_scrape.py`
 
@@ -132,7 +135,8 @@ horash/
 - Após o hash, `delete fileObj`; `rawFile` fica para o scan local.
 - Fluxo automático por arquivo: VT (se ≤ 650 MiB) → scan local se o VT não retornar stats.
 - Pausa o re-render durante seleção de texto para não perder a seleção.
-- `beforeunload` limpa `files` e a API key.
+- `selectedId` controla a linha ativa; a tabela à esquerda é compacta e o `#inspector` à direita mostra hash completo, VT, scan local e ações.
+- `beforeunload` limpa `files`, `selectedId` e a API key.
 
 ## Fluxo de uma consulta
 
