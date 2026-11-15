@@ -424,7 +424,7 @@ async function addFiles(list){
           vtOk = !!(cur && cur.vt && cur.vt.stats);
         }
         if(!vtOk){
-          await scanLocal(e.id);
+          enqueueScan(e.id);
         } else {
           // VT ok, marca local como skipped (não gastou ClamAV)
           const cur = files.find(x=>x.id===e.id);
@@ -435,10 +435,44 @@ async function addFiles(list){
         }
       } else {
         // >650MB VT impossível, direto ClamAV
-        await scanLocal(e.id);
+        enqueueScan(e.id);
       }
     }
   }
+}
+
+const SCAN_CONCURRENCY = 2;
+const scanQueue = [];
+const queuedScanIds = new Set();
+let activeScans = 0;
+
+function pumpScanQueue(){
+  while(activeScans < SCAN_CONCURRENCY && scanQueue.length){
+    const job = scanQueue.shift();
+    activeScans++;
+    scanLocal(job.id).catch(err=>console.error("scanLocal erro", err)).finally(()=>{
+      activeScans--;
+      queuedScanIds.delete(job.id);
+      job.resolve();
+      pumpScanQueue();
+    });
+  }
+}
+
+function enqueueScan(id){
+  if(queuedScanIds.has(id)) return Promise.resolve();
+  const entry = files.find(x=>x.id===id);
+  if(!entry) return Promise.resolve();
+  if(!entry.rawFile){
+    showToast(`❌ Arquivo ${entry.name} precisa ser re-selecionado`);
+    return Promise.resolve();
+  }
+  if(entry.local?.loading) return Promise.resolve();
+  queuedScanIds.add(id);
+  return new Promise(resolve=>{
+    scanQueue.push({id, resolve});
+    pumpScanQueue();
+  });
 }
 
 async function scanLocal(id){
@@ -451,6 +485,7 @@ async function scanLocal(id){
   const file = files.find(x=>x.id===id).rawFile;
   if(!file) return;
   const entry = files.find(x=>x.id===id);
+  if(entry.local?.loading) return;
   entry.local = { loading: true, uploadProgress: 0, startTime: Date.now(), size: file.size, id: id };
   if(isSelecting) pendingRender=true; else render();
   const timer = setInterval(()=>{
@@ -500,9 +535,8 @@ async function scanLocal(id){
 }
 
 async function scanAllLocal(){
-  for(const f of files.filter(x=>x.hash && x.rawFile)){
-    await scanLocal(f.id); await new Promise(r=>setTimeout(r, 300));
-  }
+  const targets = files.filter(x=>x.hash && x.rawFile);
+  await Promise.all(targets.map(f=>enqueueScan(f.id)));
 }
 
 function openVTIncognito(hash){
@@ -657,7 +691,7 @@ copyAllBtn.addEventListener('click', async ()=>{
 openAllVtBtn.addEventListener('click', openAllVTIncognito);
 checkAllApiBtn.addEventListener('click', checkAllViaApi);
 scanAllLocalBtn.addEventListener('click', scanAllLocal);
-window.scanLocal = scanLocal;
+window.scanLocal = enqueueScan;
 window.scanAllLocal = scanAllLocal;
 window.copyHash = async (hash, btn)=>{
   await navigator.clipboard.writeText(hash);

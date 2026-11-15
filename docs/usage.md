@@ -107,6 +107,8 @@ O scan local roda quando:
 
 O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
+Em lote, o scan local mantém **até 2 arquivos concorrentes** e enfileira o restante. O servidor aceita no máximo **3** `/scan` simultâneos (os demais recebem `503`) e recusa upload se não houver espaço em `%TEMP%` (`507`). Hash e VirusTotal continuam sequenciais.
+
 | Resultado | Significado |
 |---|---|
 | ✓ Limpo | ClamAV e YARA concluíram e nenhum detectou. |
@@ -129,7 +131,7 @@ O rodapé e a aba **Config** mostram a saúde de ClamAV/YARA (`/health/scan`). O
 | Copiar hashes | Copia todos os hashes no formato `nome  hash`. |
 | Abrir VT | Abre todos os relatórios em abas anônimas via servidor, em sequência. Sem servidor, copia os links e tenta abrir popups. |
 | API VT | Consulta todos via API key, com ~16 s entre requisições. |
-| Scan local | Envia todos os arquivos para ClamAV + YARA, em sequência. |
+| Scan local | Enfileira todos os arquivos para ClamAV + YARA, com até 2 scans concorrentes. |
 | Limpar | Esvazia a bandeja. |
 
 ## Config

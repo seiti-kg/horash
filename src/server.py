@@ -15,7 +15,9 @@ import urllib.parse
 import os
 import sys
 import json
+import shutil
 import tempfile
+import threading
 import time
 
 try:
@@ -43,6 +45,8 @@ except ImportError:
 PORT = 8765
 HOST = "127.0.0.1"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024
+TEMP_MARGIN_BYTES = 64 * 1024 * 1024
+SCAN_SLOTS = threading.BoundedSemaphore(3)
 ALLOWED_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -235,6 +239,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if content_length > MAX_UPLOAD_BYTES:
             self._send_json(413, {"error": "arquivo acima de 10GB"})
             return
+        try:
+            free = shutil.disk_usage(tempfile.gettempdir()).free
+        except OSError:
+            free = None
+        if free is not None and free < content_length + TEMP_MARGIN_BYTES:
+            self._send_json(507, {"error": "espaco insuficiente em %TEMP% para o scan"})
+            return
+        if not SCAN_SLOTS.acquire(blocking=False):
+            self._send_json(503, {"error": "muitos scans simultaneos; tente novamente"})
+            return
 
         tmp = None
         t0 = time.time()
@@ -283,6 +297,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     print(f"[scan] temp deletado {tmp.name}")
                 except Exception:
                     pass
+            SCAN_SLOTS.release()
 
     def end_headers(self):
         # CORS somente para origens locais (a UI roda na mesma origem e nao precisa).

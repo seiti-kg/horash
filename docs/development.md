@@ -48,7 +48,7 @@ A suíte usa apenas a stdlib (`unittest`). Não exige ClamAV/YARA instalados: os
 - contrato de veredito (`tests/test_scanner.py`): limpo, infectado, parcial, engine indisponível, nenhum engine;
 - seleção de regras: full vs fallback, `.yarc` mais novo vs fonte;
 - limites: arquivo grande pulado sem subprocesso, binário ausente, regras ausentes;
-- servidor (`tests/test_server.py`): ping, index, Host/Origin/Sec-Fetch-Site, `/scan`, upload vazio/truncado, `/open` e `/vt-scrape` com hash inválido;
+- servidor (`tests/test_server.py`): ping, index, Host/Origin/Sec-Fetch-Site, `/scan`, upload vazio/truncado, limite de slots, disco cheio, `/open` e `/vt-scrape` com hash inválido;
 - reconciliação de `stats`/`results` do scrape (`tests/test_vt_scrape.py`);
 - clamd/fallback do ClamAV e execução paralela dos engines (`tests/test_scanner.py`);
 - normalização do `vt_incognito.py`.

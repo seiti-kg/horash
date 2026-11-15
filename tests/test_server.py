@@ -5,6 +5,7 @@ import sys
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -100,6 +101,27 @@ class ServerTests(unittest.TestCase):
         payload = json.loads(body)
         self.assertTrue(payload["complete"])
         self.assertEqual(payload["filename"], "teste.bin")
+
+    def test_scan_is_rejected_when_all_slots_are_busy(self):
+        with patch.object(server, "SCAN_SLOTS") as slots:
+            slots.acquire.return_value = False
+            status, _ = self.request(
+                "POST",
+                "/scan",
+                headers={"Content-Length": "3"},
+                body=b"abc",
+            )
+        self.assertEqual(status, 503)
+
+    def test_scan_is_rejected_when_temp_is_full(self):
+        with patch.object(server.shutil, "disk_usage", return_value=SimpleNamespace(free=0)):
+            status, _ = self.request(
+                "POST",
+                "/scan",
+                headers={"Content-Length": "3"},
+                body=b"abc",
+            )
+        self.assertEqual(status, 507)
 
     def test_empty_upload_is_rejected(self):
         status, _ = self.request("POST", "/scan", headers={"Content-Length": "0"}, body=b"")
