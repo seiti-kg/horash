@@ -88,7 +88,7 @@
         <h3>VirusTotal API</h3>
         <label for="apiKey">API Key</label>
         <input type="password" id="apiKey" placeholder="vazio = modo link" autocomplete="off" spellcheck="false">
-        <div class="hint">Ao soltar um arquivo <code>&le;650MB</code>, o hash é consultado automaticamente: com key via API (<strong>X / N</strong> na tabela), sem key via Playwright no site do VT. <code>&gt;650MB</code> não consulta. <a href="https://www.virustotal.com/gui/join-us" target="_blank">Pegar key grátis</a> · 4 req/min.</div>
+        <div class="hint">Ao soltar um arquivo, o hash é consultado automaticamente, em qualquer tamanho: com key via API (<strong>X / N</strong> na tabela), sem key via Playwright no site do VT. O scan local envia até <code>10 GiB</code>; acima disso resta a consulta por hash. <a href="https://www.virustotal.com/gui/join-us" target="_blank">Pegar key grátis</a> · 4 req/min.</div>
         <div class="status-line" id="serverStatus" style="margin-top:12px">
           <span class="status-dot" id="serverDot"></span>
           <span id="serverStatusText">Verificando servidor…</span>
@@ -96,7 +96,7 @@
       </div>
       <div class="config-card">
         <h3>Scan Local</h3>
-        <div class="config-desc">ClamAV (até 2GB) + YARA, essencial para <code>&gt;650MB</code> onde o VT não é consultado. Acima de 2GB o ClamAV é ignorado e o resultado fica <strong>parcial</strong>.</div>
+        <div class="config-desc">ClamAV (até 2GB) + YARA, usado quando o VT não tem resultado. Acima de 2GB o ClamAV é ignorado e o resultado fica <strong>parcial</strong>; acima de 10GiB o app não envia o arquivo para o scan local.</div>
         <div class="status-line" id="localHealthBox">
           <span class="status-dot" id="localDot"></span>
           <span id="localHealthText">Verificando…</span>
@@ -109,7 +109,7 @@
       <h3>Privacidade &amp; limites</h3>
       <div class="config-desc">
         • Hash <code>streaming 4MB</code> gerado localmente; o hash (não o arquivo) é enviado ao VT na consulta. Sem <code>localStorage</code>, <code>beforeunload: purge</code>.<br>
-        • VT só tem resultado se alguém já enviou; arquivo novo → <code>404 / No comments</code> é normal. Acima de <code>&gt;650MB</code> o VT não é consultado.<br>
+        • VT só tem resultado se alguém já enviou; arquivo novo → <code>404 / No comments</code> é normal. A consulta é sempre por hash, inclusive acima de 650MB.<br>
         • <code>horash.bat</code> inicia o app via <code>python.exe</code> assinado (bypass do Smart App Control); o botão <code>VT anônimo</code> abre o navegador em <code>--incognito</code> real.
       </div>
     </div>
@@ -127,9 +127,9 @@
       <h4>01 — Hash local</h4>
       <p>Arraste arquivos para a bandeja. O hash <code>SHA-256</code> é gerado no seu dispositivo com <code>streaming 4MB</code> (<code>&lt;50MB</code> via <code>WebCrypto</code>, <code>&ge;50MB</code> via <code>js-sha256</code>) — funciona para GBs sem estourar RAM. O arquivo não sai do PC; apenas o hash vai ao VT. Clique em uma linha para abrir o painel com hash completo, resultados e ações.</p>
       <h4>02 — Verify no VirusTotal</h4>
-      <p>Se <code>&le;650MB</code>: o hash é consultado automaticamente — com API key mostra <code>X / N</code> na tabela; sem key usa Playwright no site do VT. O botão <code>VT anônimo</code> abre o relatório em aba anônima via <code>server.py</code>. <code>&gt;650MB</code>: o app não consulta o VT.</p>
+      <p>O hash é consultado automaticamente em qualquer tamanho — com API key mostra <code>X / N</code> na tabela; sem key usa Playwright no site do VT. O botão <code>VT anônimo</code> abre o relatório em aba anônima via <code>server.py</code>.</p>
       <h4>03 — Scan local</h4>
-      <p>O app envia para <code>POST /scan</code> local e roda <code>ClamAV (até 2000MB)</code> + <code>YARA</code>. Resultado <code>✓ Limpo</code>, <code>⛔ Infectado</code> ou <code>⚠️ Parcial</code> quando um engine falha/é ignorado. Acima de 2GB o ClamAV não roda. Temp deletado após o scan.</p>
+      <p>O app envia até <code>10 GiB</code> para <code>POST /scan</code> local e roda <code>ClamAV (até 2000MB)</code> + <code>YARA</code>. Resultado <code>✓ Limpo</code>, <code>⛔ Infectado</code> ou <code>⚠️ Parcial</code> quando um engine falha/é ignorado. Acima de 2GB o ClamAV não roda; acima de 10GiB o arquivo não é enviado. Temp deletado após o scan.</p>
       <h4>Privacidade</h4>
       <p>Sem <code>localStorage</code>, sem cookies. Fechar a aba limpa <code>files</code> e <code>apiKey</code>. Para anônimo real, rode <code>horash.bat</code>.</p>
     </div>

@@ -7,7 +7,7 @@
 O horash faz triagem local de arquivos em lote no Windows:
 
 - **Hash SHA-256 local** — `WebCrypto` abaixo de 50 MiB; `js-sha256` em streaming de 4 MiB acima disso. O arquivo não é enviado ao VT.
-- **Consulta ao VirusTotal por hash** — automática até 650 MiB. Com API key usa a API oficial e mostra `X / N` + logs por engine; sem key usa Playwright no site do VT.
+- **Consulta ao VirusTotal por hash** — automática em qualquer tamanho, porque o app envia apenas o hash. Com API key usa a API oficial e mostra `X / N` + logs por engine; sem key usa Playwright no site do VT.
 - **Logs por engine** — lista todos os motivos de detecção disponíveis. Se o resumo do VT divergir dos detalhes por engine, a UI mostra um aviso em vez de esconder a diferença.
 - **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**. Os engines rodam em paralelo; um `clamd` local reutiliza o banco entre arquivos (a primeira chamada carrega as assinaturas). O lote de scan local usa **até 2 arquivos concorrentes**.
 - **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
@@ -37,15 +37,15 @@ Atualize esta seção ao taguear uma release.
 
 | Item | Limite | Efeito |
 |---|---|---|
-| Consulta ao VirusTotal | 650 MiB (~682 MB) | Acima disso o VT não é consultado; o arquivo vai direto para o scan local. |
+| Consulta ao VirusTotal | Sem limite de tamanho | O app envia apenas o hash; o tamanho do arquivo não importa. |
 | ClamAV | 2000 MiB (~2,1 GB) | Acima disso o ClamAV é ignorado; o YARA ainda roda e o resultado fica **Parcial**. |
-| Upload para `/scan` | 10 GiB | Acima disso o servidor responde `413`. |
+| Upload para `/scan` | 10 GiB | Acima disso o app não envia para o scan local; restam hash + VT. |
 | Hash em memória | 50 MiB | Abaixo disso usa `WebCrypto` com o arquivo inteiro; acima, streaming de 4 MiB. |
 | Timeout do ClamAV | 600 s | Vira `error` e o resultado fica parcial. |
 | Timeout do YARA | 300 s | Vira `error` e o resultado fica parcial. |
 | Scrape do VT | ~25 s por arquivo | Pode falhar por Cloudflare, rate limit ou mudança no DOM. |
 | API pública do VT | ~4 req/min | O lote espera ~16 s entre consultas. |
-| Upload do VT (site) | 650 MiB | O horash nunca envia o arquivo; só consulta por hash. |
+| Upload do VT (site) | 650 MiB | Não se aplica: o horash nunca envia o arquivo, só consulta por hash. |
 
 `MiB` = 1024² bytes. A UI às vezes rotula como “MB/GB”.
 
@@ -58,7 +58,8 @@ Atualize esta seção ao taguear uma release.
 - **YARA sem `.yarc` fica mais lento.** O `.yarc` é usado quando existe e é mais novo que o `.yar`.
 - **Scrape sem API key é frágil.** Cloudflare, rate limit, layout do site e rede podem derrubar a consulta. Use API key para resultado confiável.
 - **Um engine só nunca dá “Limpo”.** Se ClamAV ou YARA estiver indisponível, o resultado é **Parcial**.
-- **Arquivos muito grandes dependem de espaço em `%TEMP%`.** O `/scan` grava uma cópia temporária do tamanho do arquivo.
+- **Arquivos acima de 10 GiB não têm scan local.** O app calcula o hash e consulta o VT; se o VT não conhecer o arquivo, não há scan local. Para análise local, use uma ferramenta externa/CLI com o caminho do arquivo.
+- **Arquivos muito grandes dependem de espaço em `%TEMP%`.** O `/scan` grava uma cópia temporária do tamanho do arquivo até 10 GiB.
 - **Hash e VirusTotal são sequenciais**; só o scan local usa até 2 arquivos em paralelo. Vários arquivos grandes ainda podem levar minutos, e o progresso é por arquivo.
 - **A primeira verificação do ClamAV carrega o banco** (~10–20 s) para o `clamd`. As seguintes reutilizam o banco; um arquivo individual muito grande ainda pode dominar o tempo.
 - **Não há cancelamento de scan em andamento.** Fechar o app/aba interrompe a UI, não necessariamente o subprocesso do engine.
