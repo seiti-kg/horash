@@ -78,13 +78,13 @@ O SHA-256 é calculado no seu dispositivo; o arquivo não é enviado ao VirusTot
 
 ## 2. VirusTotal por hash
 
-Ao terminar o hash de um arquivo **≤ 650 MiB**, a consulta ao VT começa automaticamente. O horash envia **apenas o hash**, nunca o arquivo.
+Ao terminar o hash de **qualquer arquivo**, a consulta ao VT começa automaticamente. O horash envia **apenas o hash**, nunca o arquivo; portanto o tamanho do arquivo não limita a consulta.
 
 | Modo | Como funciona |
 |---|---|
 | Com API key | Consulta `https://www.virustotal.com/api/v3/files/{hash}` direto do navegador. A tabela mostra `X / N` e os logs por engine. |
 | Sem API key | O servidor local abre o site do VT com Playwright/Chromium headless e intercepta os stats. Mais lento (~25 s) e sujeito a Cloudflare. |
-| Acima de 650 MiB | O VT não é consultado; o arquivo vai direto para o scan local. |
+| Acima de 10 GiB | Hash + VT por hash; o app não envia o arquivo para o scan local. |
 
 Detalhes:
 
@@ -101,8 +101,7 @@ A API key fica apenas na memória do campo **Config → VirusTotal API** e é en
 
 O scan local roda quando:
 
-- o VT não retornou resultado; ou
-- o arquivo tem mais de 650 MiB; ou
+- o VT não retornou resultado e o arquivo tem até **10 GiB**; ou
 - você clica em **Scan Local** (individual ou em lote).
 
 O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
@@ -123,6 +122,20 @@ Limites dos engines:
 - Se o ClamAV não estiver instalado e o YARA estiver, o resultado ainda é **parcial**, nunca “Limpo” silencioso.
 
 O rodapé e a aba **Config** mostram a saúde de ClamAV/YARA (`/health/scan`). O servidor é verificado a cada 5 s e os engines a cada 7 s.
+
+### Arquivos acima de 10 GiB
+
+O hash SHA-256 continua funcionando e a consulta ao VT por hash também. O que não existe é o upload para o scan local: o servidor responde `413` acima de 10 GiB, e a UI mostra o scan local como **N/A**.
+
+Para analisar localmente sem passar pelo upload, use o caminho do arquivo:
+
+```ps1
+python src/scanner.py D:\caminho\arquivo-grande.bin
+```
+
+Nesse modo o ClamAV continua limitado a 2000 MiB (é ignorado acima disso) e o YARA roda no caminho diretamente, com timeout de 300 s. O resultado tende a ser **Parcial**. Outra opção é uma ferramenta externa de AV/EDR que aceite o arquivo por caminho.
+
+Aumentar o limite de upload não resolve bem: seriam necessários 10+ GiB em `%TEMP%`, o ClamAV não cobre acima de 2 GiB e o YARA tem timeout. O ganho real para arquivos gigantes é a consulta por hash no VT.
 
 ## Ações em lote
 

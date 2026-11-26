@@ -16,6 +16,7 @@ const localDot = document.getElementById('localDot');
 const apiKeyInput = document.getElementById('apiKey');
 const serverDot = document.getElementById('serverDot');
 
+const MAX_LOCAL_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024;
 let files = [];
 let selectedId = null;
 let isSelecting = false;
@@ -86,6 +87,7 @@ function vtBadgeCompact(stats){
 function localBadgeCompact(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
   if(local.queued) return '<span class="vt-badge vt-unknown">na fila</span>';
+  if(local.unsupported) return '<span class="vt-badge vt-unknown">N/A</span>';
   if(local.skipped) return '<span class="vt-badge vt-unknown">VT</span>';
   if(local.loading){
     const pct = local.uploadProgress!=null ? Math.round(local.uploadProgress*100) : 30;
@@ -101,8 +103,8 @@ function fileTone(f){
   if(f.status==='hashing') return 'hashing';
   if(f.status==='error') return 'red';
   if(f.local?.infected) return 'red';
-  if(f.local?.queued) return 'yellow';
   if(f.vt?.stats && (f.vt.stats.malicious||0) > 3) return 'red';
+  if(f.local?.queued || f.local?.unsupported) return 'yellow';
   if(f.vt?.stats && ((f.vt.stats.malicious||0) + (f.vt.stats.suspicious||0)) > 0) return 'yellow';
   if(f.local?.error || f.local?.complete === false) return 'yellow';
   if(f.hash) return 'green';
@@ -127,7 +129,6 @@ function vtCell(f){
   if(f.vt?.loading) return '<span class="status hashing">⏳</span>';
   if(f.vt?.error) return `<span class="status" title="${escapeHtml(f.vt.error)}">❌</span>`;
   if(f.vt?.stats) return vtBadgeCompact(f.vt.stats);
-  if(f.size > 650*1024*1024) return '<span class="vt-badge vt-unknown">N/A</span>';
   return '<span class="vt-badge vt-unknown">—</span>';
 }
 function vtLogsHtml(stats, results){
@@ -212,6 +213,7 @@ function formatMs(ms){
 function localBadge(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
   if(local.queued) return '<span class="vt-badge vt-unknown">⏳ na fila</span><div class="vt-detail">Aguardando um dos 2 slots de scan local.</div>';
+  if(local.unsupported) return '<span class="vt-badge vt-unknown">— N/A</span><div class="vt-detail">Scan local não aceita arquivos acima de 10 GiB.</div>';
   if(local && local.skipped) return '<span class="vt-badge vt-unknown" style="opacity:0.7">— VT usado</span><div class="vt-detail">Scan local não necessário (VT OK)</div>';
   if(local.loading){
     const elapsed = local.startTime ? ((Date.now()-local.startTime)/1000).toFixed(1) : '0.0';
@@ -237,8 +239,9 @@ function statusText(f){
   if(f.status==='error') return 'erro no hash';
   if(f.local?.queued) return 'na fila do scan local';
   if(f.local?.infected) return 'infectado';
-  if(f.local?.error || f.local?.complete === false) return 'parcial';
   if((f.vt?.stats?.malicious||0) + (f.vt?.stats?.suspicious||0) > 0) return 'detectado';
+  if(f.local?.unsupported) return 'scan local indisponível (>10 GiB)';
+  if(f.local?.error || f.local?.complete === false) return 'parcial';
   if(f.local?.skipped) return 'VT usado';
   if(f.hash) return 'pronto';
   return 'aguardando';
@@ -253,8 +256,6 @@ function vtDetailBlock(f){
     body = '<div class="status hashing">⏳ consultando VirusTotal…</div>';
   } else if(f.vt?.error){
     body = `<div class="detail-warn">${escapeHtml(f.vt.error)}</div>`;
-  } else if(f.size > 650*1024*1024){
-    body = '<div class="detail-empty">Não consultado: arquivo acima de 650 MiB.</div>';
   } else if(!stats){
     body = '<div class="detail-empty">Sem resultado do VT.</div>';
   } else {
@@ -288,7 +289,7 @@ function renderInspector(f){
     return;
   }
   const hash = f.hash || '';
-  const canVT = hash && f.size <= 650*1024*1024;
+  const canVT = !!hash;
   const pct = Math.round((f.progress||0)*100);
   const progress = f.status==='hashing'
     ? `<section class="detail-card">
@@ -414,32 +415,26 @@ async function addFiles(list){
     delete e.fileObj;
     if(isSelecting){ pendingRender=true; } else { render(); }
     if(e.status==='done'){
-      if(e.size <= 650*1024*1024){
-        // VT primeiro (via API se tem key, senão Playwright scrape). Só vai para ClamAV se VT falhar.
-        const key = apiKeyInput.value.trim();
-        let vtOk = false;
-        if(key){
-          await checkOne(e.id);
-          const cur = files.find(x=>x.id===e.id);
-          vtOk = !!(cur && cur.vt && cur.vt.stats);
-        } else {
-          await scrapeVTOne(e.id);
-          const cur = files.find(x=>x.id===e.id);
-          vtOk = !!(cur && cur.vt && cur.vt.stats);
-        }
-        if(!vtOk){
-          enqueueScan(e.id);
-        } else {
-          // VT ok, marca local como skipped (não gastou ClamAV)
-          const cur = files.find(x=>x.id===e.id);
-          if(cur && !cur.local){
-            cur.local = { skipped:true, viaVT:true, id:e.id };
-            if(isSelecting) pendingRender=true; else render();
-          }
-        }
+      // A consulta é por hash; o tamanho não limita o VirusTotal.
+      const key = apiKeyInput.value.trim();
+      let vtOk = false;
+      if(key){
+        await checkOne(e.id);
       } else {
-        // >650MB VT impossível, direto ClamAV
+        await scrapeVTOne(e.id);
+      }
+      const cur = files.find(x=>x.id===e.id);
+      vtOk = !!(cur && cur.vt && cur.vt.stats);
+      if(vtOk){
+        if(cur && !cur.local){
+          cur.local = { skipped:true, viaVT:true, id:e.id };
+          if(isSelecting) pendingRender=true; else render();
+        }
+      } else if(e.size <= MAX_LOCAL_UPLOAD_BYTES){
         enqueueScan(e.id);
+      } else if(cur){
+        cur.local = { unsupported: true, reason: 'acima de 10 GiB', id: e.id };
+        if(isSelecting) pendingRender=true; else render();
       }
     }
   }
@@ -469,6 +464,11 @@ function enqueueScan(id){
   if(!entry) return Promise.resolve();
   if(!entry.rawFile){
     showToast(`❌ Arquivo ${entry.name} precisa ser re-selecionado`);
+    return Promise.resolve();
+  }
+  if(entry.size > MAX_LOCAL_UPLOAD_BYTES){
+    entry.local = { unsupported: true, reason: 'acima de 10 GiB', id: id };
+    if(isSelecting) pendingRender = true; else render();
     return Promise.resolve();
   }
   if(entry.local?.loading) return Promise.resolve();
@@ -623,7 +623,6 @@ async function fetchVT(hash, apiKey){
 async function scrapeVTOne(id){
   const f = files.find(x=>x.id===id);
   if(!f?.hash) return;
-  if(f.size>650*1024*1024) return;
   f.vt = { loading:true, via:'playwright' }; render();
   try{
     const res = await fetch(`/vt-scrape?hash=${f.hash}`);
