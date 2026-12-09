@@ -42,27 +42,34 @@ function hashProgressText(f){
   return `⏳ ${pct}%` + (f.size>50*1024*1024 ? ` (${formatBytes(f.hashed||0)} / ${formatBytes(f.size)})` : '');
 }
 
+const VT_CATEGORIES = ['malicious','suspicious','undetected','harmless','timeout','failure','confirmed-timeout','type-unsupported'];
+
 function vtCounts(stats){
-  const c = k => stats[k] || 0;
-  const mal = c('malicious'), susp = c('suspicious');
-  return { mal, susp, total: mal+susp+c('undetected')+c('harmless')+c('timeout')+c('failure')+c('confirmed-timeout')+c('type-unsupported') };
+  const c = {};
+  for(const k of VT_CATEGORIES) c[k] = (stats && stats[k]) || 0;
+  return c;
 }
 
-// VT limpo = tem stats, nenhuma detecção e o resumo bate com os detalhes por engine.
+function vtTotal(c){
+  return VT_CATEGORIES.reduce((n,k)=>n+c[k], 0);
+}
+
+function vtCountsFromResults(results){
+  const c = vtCounts(null);
+  for(const v of Object.values(results || {})){
+    const cat = v && v.category;
+    c[cat in c ? cat : 'undetected']++;
+  }
+  return c;
+}
+
+// VT limpo = resumo e detalhes por engine batem, sem nenhuma detecção.
 function vtPassedClean(vt){
-  if(!vt?.stats) return false;
-  const { mal, susp, total } = vtCounts(vt.stats);
-  if(!total || mal+susp > 0) return false;
-  const details = vt.results ? Object.keys(vt.results).length : 0;
-  return !details || details === total;
-}
-
-// 0 VT acusou, 1 VT não validou, 2 >650 MiB (limite do upload do VT).
-function scanPriority(f){
-  const s = f.vt?.stats;
-  if(s && (s.malicious||0)+(s.suspicious||0) > 0) return 0;
-  if(!vtPassedClean(f.vt)) return 1;
-  return 2;
+  if(!vt?.stats || !vt.results || !Object.keys(vt.results).length) return false;
+  const stats = vtCounts(vt.stats);
+  if(!vtTotal(stats)) return false;
+  const details = vtCountsFromResults(vt.results);
+  return VT_CATEGORIES.every(k => stats[k] === details[k]);
 }
 
 function updateRowProgress(id){
@@ -97,20 +104,18 @@ function updateToolbar(){
 }
 
 function vtStatsLine(stats){
-  const mal = stats.malicious||0, susp = stats.suspicious||0, und = stats.undetected||0, harm = stats.harmless||0;
-  const timeout = stats.timeout||0, fail = stats['failure']||0, conf = stats['confirmed-timeout']||0, unsup = stats['type-unsupported']||0;
-  return `${und+harm} limpos • ${mal} mal • ${susp} sus • ${timeout+fail+conf} timeout • ${unsup} não suportado`;
+  const c = vtCounts(stats);
+  return `${c.undetected+c.harmless} limpos • ${c.malicious} mal • ${c.suspicious} sus • ${c.timeout+c.failure+c['confirmed-timeout']} timeout • ${c['type-unsupported']} não suportado`;
 }
 
 function vtBadgeCompact(stats){
   if(!stats) return '<span class="vt-badge vt-unknown">—</span>';
-  const mal = stats.malicious||0, susp = stats.suspicious||0, und = stats.undetected||0, harm = stats.harmless||0;
-  const timeout = stats.timeout||0, fail = stats['failure']||0, conf = stats['confirmed-timeout']||0, unsup = stats['type-unsupported']||0;
-  const total = mal+susp+und+harm+timeout+fail+conf+unsup;
+  const c = vtCounts(stats);
+  const total = vtTotal(c);
   if(!total) return '<span class="vt-badge vt-unknown">—</span>';
-  const detected = mal+susp;
+  const detected = c.malicious+c.suspicious;
   if(detected>0) return `<span class="vt-badge ${detected>3?'vt-malicious':'vt-suspicious'}">${detected}/${total}</span>`;
-  return `<span class="vt-badge vt-clean">✓ ${und+harm}/${total}</span>`;
+  return `<span class="vt-badge vt-clean">✓ ${c.undetected+c.harmless}/${total}</span>`;
 }
 
 function localBadgeCompact(local){
@@ -162,11 +167,11 @@ function vtCell(f){
 }
 function vtLogsHtml(stats, results){
   if(!stats) return '';
-  const mal = stats.malicious||0, susp = stats.suspicious||0;
-  const und = stats.undetected||0, harm = stats.harmless||0;
-  const timeout = stats.timeout||0, fail = stats['failure']||0, conf = stats['confirmed-timeout']||0, unsup = stats['type-unsupported']||0;
-  const total = mal+susp+und+harm+timeout+fail+conf+unsup;
-  const clean = und+harm;
+  const c = vtCounts(stats);
+  const mal = c.malicious, susp = c.suspicious;
+  const timeout = c.timeout, fail = c.failure, conf = c['confirmed-timeout'], unsup = c['type-unsupported'];
+  const total = vtTotal(c);
+  const clean = c.undetected+c.harmless;
   let html = `<div style="margin-top:8px;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:10px;line-height:1.6">`;
   html += `<div style="color:var(--text-2);margin-bottom:6px">Logs VT: <b style="color:var(--text)">${clean}/${total} passaram</b> • ${mal} maliciosos • ${susp} suspeitos • ${timeout+fail+conf} timeout • ${unsup} não suportado</div>`;
   if(results && typeof results==='object'){
@@ -181,9 +186,8 @@ function vtLogsHtml(stats, results){
     const timeoutList = allTimeout.slice(0,8);
     const unsupList = allUnsup.slice(0,10);
     const failList = allFail.slice(0,6);
-    const mismatch = mal!==allMal.length || susp!==allSusp.length ||
-      (timeout+fail+conf)!==(allTimeout.length+allFail.length) || unsup!==allUnsup.length ||
-      total!==entries.length;
+    const details = vtCountsFromResults(results);
+    const mismatch = VT_CATEGORIES.some(k => c[k] !== details[k]);
     if(mismatch){
       const missing = Math.max(0, mal - allMal.length);
       html += `<div style="color:var(--yellow);margin-top:6px">⚠ Resumo e detalhes por engine divergem${missing?` — ${missing} detecção(ões) sem motivo no payload`:''}</div>`;
@@ -421,8 +425,10 @@ async function computeSha256(file, onProgress){
 
 async function addFiles(list){
   const news = Array.from(list).map(file=>({ id:Math.random().toString(36).slice(2)+Date.now(), name:file.name, size:file.size, fileObj:file, rawFile: file, hash:null, status:'hashing', progress:0, hashed:0, vt:null, local:null }));
+  news.sort((a,b)=>a.size-b.size);
   files.push(...news);
-  if(!selectedId && news.length) selectedId = news[0].id;
+  files.sort((a,b)=>a.size-b.size);
+  if(!selectedId && news.length) selectedId = files[0].id;
   render();
   for(const e of news){
     try{
@@ -444,6 +450,8 @@ async function addFiles(list){
     delete e.fileObj;
     if(isSelecting){ pendingRender=true; } else { render(); }
     if(e.status==='done'){
+      // Acima do limite do VT, o scan local não espera a consulta ao VT.
+      if(e.size > VT_FILE_LIMIT_BYTES && e.size <= MAX_LOCAL_UPLOAD_BYTES) enqueueScan(e.id);
       // A consulta é por hash; o tamanho não limita o VirusTotal.
       const key = apiKeyInput.value.trim();
       if(key){
@@ -501,12 +509,11 @@ function enqueueScan(id){
   }
   if(entry.local?.loading) return Promise.resolve();
   queuedScanIds.add(id);
-  const priority = scanPriority(entry);
-  entry.local = { queued: true, priority, id: id };
+  entry.local = { queued: true, id: id };
   if(isSelecting) pendingRender = true; else render();
   return new Promise(resolve=>{
-    scanQueue.push({id, priority, resolve});
-    scanQueue.sort((a,b)=>a.priority-b.priority);
+    scanQueue.push({id, size: entry.size, resolve});
+    scanQueue.sort((a,b)=>a.size-b.size);
     pumpScanQueue();
   });
 }

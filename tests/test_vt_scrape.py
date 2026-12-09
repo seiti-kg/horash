@@ -28,6 +28,17 @@ class StatsFromResultsTests(unittest.TestCase):
         self.assertEqual(stats["type-unsupported"], 5)
         self.assertEqual(stats["undetected"], 66)
 
+    def test_suspicious_is_counted(self):
+        results = {
+            "S1": {"category": "suspicious", "result": "Suspicious"},
+            "S2": {"category": "suspicious", "result": "Suspicious"},
+            "C1": {"category": "undetected", "result": None},
+        }
+        stats = vt_scrape._stats_from_results(results)
+        self.assertEqual(stats["suspicious"], 2)
+        selected_stats, _ = vt_scrape._select_capture([{"stats": stats, "results": results, "order": 0}])
+        self.assertEqual(selected_stats["suspicious"], 2)
+
     def test_unknown_category_with_unable_is_unsupported(self):
         results = {"X": {"category": "weird", "result": "Unable to process file type"}}
         stats = vt_scrape._stats_from_results(results)
