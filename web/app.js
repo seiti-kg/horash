@@ -36,6 +36,11 @@ document.addEventListener('selectionchange', ()=>{
 
 function formatBytes(b){ if(!b) return '0 B'; const k=1024,s=['B','KB','MB','GB'], i=Math.floor(Math.log(b)/Math.log(k)); return parseFloat((b/Math.pow(k,i)).toFixed(2))+' '+s[i]; }
 function escapeHtml(s){ return s.replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function hashProgressText(f){
+  const pct = Math.round((f.progress||0)*100);
+  return `⏳ ${pct}%` + (f.size>50*1024*1024 ? ` (${formatBytes(f.hashed||0)} / ${formatBytes(f.size)})` : '');
+}
+
 function updateRowProgress(id){
   // Atualiza só a barra do row sem recriar tabela (preserva seleção)
   const entry = files.find(x=>x.id===id);
@@ -45,7 +50,7 @@ function updateRowProgress(id){
   const fill = row.querySelector('.progress-fill');
   if(fill && entry.progress!=null) fill.style.width = Math.round(entry.progress*100)+'%';
   const status = row.querySelector('.hashing-status');
-  if(status && entry.progress!=null) status.textContent = `⏳ ${Math.round(entry.progress*100)}%` + (entry.size>50*1024*1024 ? ` (${formatBytes(entry.hashed||0)} / ${formatBytes(entry.size)})` : '');
+  if(status && entry.progress!=null) status.textContent = hashProgressText(entry);
   const localFill = row.querySelector('.local-progress');
   if(localFill && entry.local?.uploadProgress!=null) localFill.style.width = Math.round(entry.local.uploadProgress*100)+'%';
   const localStatus = row.querySelector('.local-status');
@@ -118,7 +123,7 @@ function rowDot(f){
 function hashCell(f){
   if(f.status==='hashing'){
     const pct = Math.round((f.progress||0)*100);
-    return `<div class="status hashing hashing-status">⏳ ${pct}%</div><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>`;
+    return `<div class="status hashing hashing-status">${hashProgressText(f)}</div><div class="progress-bar"><div class="progress-fill" style="width:${pct}%"></div></div>`;
   }
   if(f.status==='error') return `<span class="status">❌ ${escapeHtml(f.error||'erro')}</span>`;
   if(f.hash) return `<code class="hash hash-short" title="${f.hash}">${f.hash.slice(0,18)}…</code>`;
