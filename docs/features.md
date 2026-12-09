@@ -22,7 +22,7 @@ Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md
 | Item | Estado |
 |---|---|
 | Versão em `main` | `0.4.0-beta` (`src/version.py`). |
-| Última tag publicada | `v0.3.0-beta`. O código de `main` está à frente dessa tag. |
+| Última tag publicada | `v0.4.0-beta`, igual ao código de `main`. |
 | Plataforma | Windows 10/11 x64. |
 | Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
 | Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
