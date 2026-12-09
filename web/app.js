@@ -447,7 +447,9 @@ async function computeSha256(file, onProgress){
 
 async function addFiles(list){
   const news = Array.from(list).map(file=>({ id:Math.random().toString(36).slice(2)+Date.now(), name:file.name, size:file.size, fileObj:file, rawFile: file, hash:null, status:'hashing', progress:0, hashed:0, vt:null, local:null }));
-  news.sort((a,b)=>a.size-b.size);
+  // >650 MiB primeiro (scan local não pode esperar o VT); o resto do menor para o maior.
+  const isBig = f => f.size > VT_FILE_LIMIT_BYTES;
+  news.sort((a,b)=> (isBig(b)-isBig(a)) || (a.size-b.size));
   files.push(...news);
   files.sort((a,b)=>a.size-b.size);
   if(!selectedId && news.length) selectedId = files[0].id;
@@ -534,8 +536,10 @@ function enqueueScan(id){
   entry.local = { queued: true, reason: localScanReason(entry), id: id };
   if(isSelecting) pendingRender = true; else render();
   return new Promise(resolve=>{
-    scanQueue.push({id, size: entry.size, resolve});
-    scanQueue.sort((a,b)=>a.size-b.size);
+    const big = entry.size > VT_FILE_LIMIT_BYTES ? 1 : 0;
+    scanQueue.push({id, size: entry.size, big, resolve});
+    // >650 MiB fura a fila; o resto do menor para o maior.
+    scanQueue.sort((a,b)=> (b.big-a.big) || (a.size-b.size));
     pumpScanQueue();
   });
 }

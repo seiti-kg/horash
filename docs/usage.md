@@ -107,7 +107,7 @@ O scan local roda quando:
 - o arquivo passa de **650 MiB** (limite de upload do VT) e tem até **10 GiB**, mesmo com VT limpo; ou
 - você clica em **Scan Local** (individual ou em lote).
 
-A fila roda do menor para o maior. Arquivos acima de 650 MiB entram na fila logo após o hash, sem esperar a consulta ao VT. A tabela também lista os arquivos do menor para o maior.
+Arquivos acima de 650 MiB furam a fila: são hasheados primeiro, entram no scan local logo após o hash (sem esperar o VT) e rodam antes dos demais. O resto segue do menor para o maior. A tabela também lista os arquivos do menor para o maior.
 
 O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
