@@ -72,6 +72,28 @@ function vtPassedClean(vt){
   return VT_CATEGORIES.every(k => stats[k] === details[k]);
 }
 
+function localScanReason(f){
+  if(f.size > VT_FILE_LIMIT_BYTES) return 'acima de 650 MiB (limite do VT)';
+  const s = f.vt?.stats;
+  if(s && (s.malicious||0)+(s.suspicious||0) > 0) return 'VT acusou detecção';
+  if(!s) return f.vt?.error ? 'VT sem resultado' : 'VT não consultado';
+  return 'VT sem detalhes por engine ou resumo divergente';
+}
+
+// Um resultado limpo do VT dispensa o scan local, inclusive se ele já estava na fila.
+function applyVtResult(f){
+  if(!vtPassedClean(f.vt) || f.size > VT_FILE_LIMIT_BYTES) return;
+  if(f.local && !f.local.queued) return;
+  if(f.local?.queued){
+    const i = scanQueue.findIndex(j=>j.id===f.id);
+    if(i < 0) return;
+    scanQueue.splice(i,1)[0].resolve();
+    queuedScanIds.delete(f.id);
+  }
+  f.local = { skipped:true, viaVT:true, id:f.id };
+  if(isSelecting) pendingRender=true; else render();
+}
+
 function updateRowProgress(id){
   // Atualiza só a barra do row sem recriar tabela (preserva seleção)
   const entry = files.find(x=>x.id===id);
@@ -120,7 +142,7 @@ function vtBadgeCompact(stats){
 
 function localBadgeCompact(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
-  if(local.queued) return '<span class="vt-badge vt-unknown">na fila</span>';
+  if(local.queued) return `<span class="vt-badge vt-unknown" title="${escapeHtml(local.reason||'na fila')}">na fila</span>`;
   if(local.unsupported) return '<span class="vt-badge vt-unknown">N/A</span>';
   if(local.skipped) return '<span class="vt-badge vt-unknown">VT</span>';
   if(local.loading){
@@ -245,7 +267,7 @@ function formatMs(ms){
 }
 function localBadge(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
-  if(local.queued) return '<span class="vt-badge vt-unknown">⏳ na fila</span><div class="vt-detail">Aguardando um dos 2 slots de scan local.</div>';
+  if(local.queued) return `<span class="vt-badge vt-unknown">⏳ na fila</span><div class="vt-detail">Aguardando um dos 2 slots de scan local.${local.reason?` Motivo: ${escapeHtml(local.reason)}.`:''}</div>`;
   if(local.unsupported) return '<span class="vt-badge vt-unknown">— N/A</span><div class="vt-detail">Scan local não aceita arquivos acima de 10 GiB.</div>';
   if(local && local.skipped) return '<span class="vt-badge vt-unknown" style="opacity:0.7">— VT usado</span><div class="vt-detail">Scan local não necessário (VT OK)</div>';
   if(local.loading){
@@ -509,7 +531,7 @@ function enqueueScan(id){
   }
   if(entry.local?.loading) return Promise.resolve();
   queuedScanIds.add(id);
-  entry.local = { queued: true, id: id };
+  entry.local = { queued: true, reason: localScanReason(entry), id: id };
   if(isSelecting) pendingRender = true; else render();
   return new Promise(resolve=>{
     scanQueue.push({id, size: entry.size, resolve});
@@ -667,6 +689,7 @@ async function scrapeVTOne(id){
     if(!res.ok || data.error && !data.stats) throw new Error(data.error || `HTTP ${res.status}`);
     if(data.stats){
       f.vt = { loading:false, stats: data.stats, results: data.results, date: null, via:'playwright', time_ms: data.time_ms };
+      applyVtResult(f);
     } else {
       throw new Error(data.error||'Sem stats');
     }
@@ -682,7 +705,7 @@ async function checkOne(id){
   const key = apiKeyInput.value.trim();
   if(!key){ showToast('Cole API key em Config → VirusTotal'); document.querySelector('[data-tab="config"]').click(); return; }
   f.vt = { loading:true }; render();
-  try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; }catch(e){ f.vt = { loading:false, error: e.message }; }
+  try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; applyVtResult(f); }catch(e){ f.vt = { loading:false, error: e.message }; }
   render();
 }
 async function checkAllViaApi(){
@@ -690,7 +713,7 @@ async function checkAllViaApi(){
   if(!key){ showToast('Cole API key em Config'); document.querySelector('[data-tab="config"]').click(); return; }
   for(const f of files.filter(x=>x.hash)){
     f.vt = { loading:true }; render();
-    try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; }catch(e){
+    try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; applyVtResult(f); }catch(e){
       f.vt = { loading:false, error: e.message };
       if(e.message.includes('Rate limit')){ render(); await new Promise(r=>setTimeout(r, 16000)); continue; }
     }
