@@ -17,6 +17,7 @@ const apiKeyInput = document.getElementById('apiKey');
 const serverDot = document.getElementById('serverDot');
 
 const MAX_LOCAL_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024;
+const VT_FILE_LIMIT_BYTES = 650 * 1024 * 1024;
 let files = [];
 let selectedId = null;
 let isSelecting = false;
@@ -39,6 +40,29 @@ function escapeHtml(s){ return s.replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;',
 function hashProgressText(f){
   const pct = Math.round((f.progress||0)*100);
   return `⏳ ${pct}%` + (f.size>50*1024*1024 ? ` (${formatBytes(f.hashed||0)} / ${formatBytes(f.size)})` : '');
+}
+
+function vtCounts(stats){
+  const c = k => stats[k] || 0;
+  const mal = c('malicious'), susp = c('suspicious');
+  return { mal, susp, total: mal+susp+c('undetected')+c('harmless')+c('timeout')+c('failure')+c('confirmed-timeout')+c('type-unsupported') };
+}
+
+// VT limpo = tem stats, nenhuma detecção e o resumo bate com os detalhes por engine.
+function vtPassedClean(vt){
+  if(!vt?.stats) return false;
+  const { mal, susp, total } = vtCounts(vt.stats);
+  if(!total || mal+susp > 0) return false;
+  const details = vt.results ? Object.keys(vt.results).length : 0;
+  return !details || details === total;
+}
+
+// 0 VT acusou, 1 VT não validou, 2 >650 MiB (limite do upload do VT).
+function scanPriority(f){
+  const s = f.vt?.stats;
+  if(s && (s.malicious||0)+(s.suspicious||0) > 0) return 0;
+  if(!vtPassedClean(f.vt)) return 1;
+  return 2;
 }
 
 function updateRowProgress(id){
@@ -422,15 +446,14 @@ async function addFiles(list){
     if(e.status==='done'){
       // A consulta é por hash; o tamanho não limita o VirusTotal.
       const key = apiKeyInput.value.trim();
-      let vtOk = false;
       if(key){
         await checkOne(e.id);
       } else {
         await scrapeVTOne(e.id);
       }
       const cur = files.find(x=>x.id===e.id);
-      vtOk = !!(cur && cur.vt && cur.vt.stats);
-      if(vtOk){
+      const clean = cur && vtPassedClean(cur.vt);
+      if(clean && e.size <= VT_FILE_LIMIT_BYTES){
         if(cur && !cur.local){
           cur.local = { skipped:true, viaVT:true, id:e.id };
           if(isSelecting) pendingRender=true; else render();
@@ -478,10 +501,12 @@ function enqueueScan(id){
   }
   if(entry.local?.loading) return Promise.resolve();
   queuedScanIds.add(id);
-  entry.local = { queued: true, id: id };
+  const priority = scanPriority(entry);
+  entry.local = { queued: true, priority, id: id };
   if(isSelecting) pendingRender = true; else render();
   return new Promise(resolve=>{
-    scanQueue.push({id, resolve});
+    scanQueue.push({id, priority, resolve});
+    scanQueue.sort((a,b)=>a.priority-b.priority);
     pumpScanQueue();
   });
 }

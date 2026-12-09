@@ -133,7 +133,7 @@ horash/
 - `files[]`: `{id, name, size, fileObj, rawFile, hash, status, progress, vt, local}`.
 - Hash: `WebCrypto` < 50 MiB; `js-sha256` em chunks de 4 MiB acima.
 - Após o hash, `delete fileObj`; `rawFile` fica para o scan local.
-- Fluxo automático por arquivo: VT por hash (qualquer tamanho) → scan local se o VT não retornar stats e o arquivo tiver até 10 GiB.
+- Fluxo automático por arquivo: VT por hash (qualquer tamanho) → scan local quando o VT não validar o arquivo como limpo ou quando o arquivo passar de 650 MiB (limite de upload do VT), até 10 GiB. VT limpo até 650 MiB é pulado.
 - Pausa o re-render durante seleção de texto para não perder a seleção.
 - `selectedId` controla a linha ativa; a tabela à esquerda é compacta e o `#inspector` à direita mostra hash completo, VT, scan local e ações.
 - `scanQueue` limita o scan local a 2 execuções concorrentes; `scanAllLocal` enfileira os arquivos em vez de rodar um por um.
@@ -146,7 +146,7 @@ horash/
 3. Consulta o VT por hash (qualquer tamanho):
    - com key: `fetchVT` direto para `virustotal.com`;
    - sem key: `GET /vt-scrape` → `vt_scrape.py` → Playwright.
-4. Se o VT não retornar stats e o arquivo tiver até 10 GiB: `POST /scan`.
+4. Se o VT não validar o arquivo como limpo, ou o arquivo passar de 650 MiB, e ele tiver até 10 GiB: `POST /scan`.
 5. `server.py` grava o temporário e chama `scanner.scan_file`.
 6. `scanner.py` roda ClamAV e YARA; `scan_file` agrega.
 7. `server.py` responde JSON e apaga o temporário.

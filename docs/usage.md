@@ -92,7 +92,9 @@ Detalhes:
 - `404`/“Não encontrado no VT” significa que ninguém enviou aquele arquivo ao VT ainda. O horash não faz upload.
 - A API pública tem limite de ~4 requisições/minuto. O botão **API VT** em lote espera ~16 s entre arquivos para respeitar o limite.
 - Se a consulta ao VT falhar (404, 429, key inválida, Cloudflare), o scan local roda automaticamente.
-- Se o VT retornar stats, o scan local é marcado como **“VT usado”** e não roda sozinho; o botão **Scan Local** continua disponível.
+- Se o VT acusar detecção, o scan local também roda, para confirmar por assinatura.
+- Se o VT validar o arquivo como limpo (sem detecção e resumo coerente com os detalhes) e o arquivo tiver até 650 MiB, o scan local é marcado como **"VT usado"** e não roda sozinho.
+- Arquivos acima de 650 MiB (limite de upload do VT) entram no scan local mesmo com VT limpo; o botão **Scan Local** continua disponível para qualquer arquivo.
 - O botão **VT anônimo** abre o relatório no Chrome (`--incognito`), Edge (`--inprivate`) ou Firefox (`--private-window`). Sem esses navegadores, abre no navegador padrão sem modo privado.
 
 A API key fica apenas na memória do campo **Config → VirusTotal API** e é enviada direto para `virustotal.com`; o servidor local nunca a recebe. Ela é limpa ao fechar/recarregar a página. Veja [segurança e privacidade](security.md).
@@ -101,8 +103,11 @@ A API key fica apenas na memória do campo **Config → VirusTotal API** e é en
 
 O scan local roda quando:
 
-- o VT não retornou resultado e o arquivo tem até **10 GiB**; ou
+- o VT não validou o arquivo como limpo (sem resultado, detecção ou resumo divergente) e o arquivo tem até **10 GiB**;
+- o arquivo passa de **650 MiB** (limite de upload do VT) e tem até **10 GiB**, mesmo com VT limpo; ou
 - você clica em **Scan Local** (individual ou em lote).
+
+A fila prioriza detecção no VT, depois arquivos sem validação do VT, depois os acima de 650 MiB.
 
 O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
