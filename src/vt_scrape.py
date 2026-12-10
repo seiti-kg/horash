@@ -3,7 +3,7 @@
 vt_scrape.py - Scrape VirusTotal GUI sem API via Playwright headless + network interception
 Bypassa CORS, extrai stats X/Y
 """
-import re, time, json
+import re, time, json, asyncio
 
 try:
     from playwright.sync_api import sync_playwright
@@ -148,9 +148,10 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
                                     for k,v in re.findall(r'"([\w-]+)"\s*:\s*(\d+)', inner):
                                         d[k]=int(v)
                                     remember(d)
-                        except Exception:
+                        except (Exception, asyncio.CancelledError):
+                            # body indisponível/requisição cancelada na navegação
                             pass
-                except Exception:
+                except (Exception, asyncio.CancelledError):
                     pass
             page.on("response", handle_response)
 
