@@ -133,7 +133,7 @@ horash/
 - `files[]`: `{id, name, size, fileObj, rawFile, hash, status, progress, vt, local}`.
 - Hash: `WebCrypto` < 50 MiB; `js-sha256` em chunks de 4 MiB acima.
 - Após o hash, `delete fileObj`; `rawFile` fica para o scan local.
-- Fluxo automático por arquivo: VT por hash (qualquer tamanho) → scan local quando o VT não validar o arquivo como limpo ou quando o arquivo passar de 650 MiB (limite de upload do VT), até 10 GiB. VT limpo até 650 MiB é pulado.
+- Fluxo automático por arquivo: VT por hash (qualquer tamanho) → scan local quando o VT não validar o arquivo como limpo ou quando o arquivo passar de 650 MiB (limite de upload do VT), até 10 GiB. VT limpo até 650 MiB é pulado. O VT é serial (rate limit), mas o hash do próximo arquivo roda durante a consulta.
 - Pausa o re-render durante seleção de texto para não perder a seleção.
 - `selectedId` controla a linha ativa; a tabela à esquerda é compacta e o `#inspector` à direita mostra hash completo, VT, scan local e ações.
 - `scanQueue` limita o scan local a 2 execuções concorrentes e ordena a fila com os arquivos acima de 650 MiB primeiro, o resto por tamanho (menor primeiro); `scanAllLocal` enfileira os arquivos em vez de rodar um por um.

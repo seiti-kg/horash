@@ -60,7 +60,7 @@ Atualize esta seção ao taguear uma release.
 - **Um engine só nunca dá “Limpo”.** Se ClamAV ou YARA estiver indisponível, o resultado é **Parcial**.
 - **Arquivos acima de 10 GiB não têm scan local.** O app calcula o hash e consulta o VT; se o VT não conhecer o arquivo, não há scan local. Para análise local, use uma ferramenta externa/CLI com o caminho do arquivo.
 - **Arquivos muito grandes dependem de espaço em `%TEMP%`.** O `/scan` grava uma cópia temporária do tamanho do arquivo até 10 GiB.
-- **Hash e VirusTotal são sequenciais**; só o scan local usa até 2 arquivos em paralelo. Vários arquivos grandes ainda podem levar minutos, e o progresso é por arquivo.
+- **O VirusTotal é sequencial** (rate limit/Playwright), mas o hash do próximo arquivo roda durante a consulta; só o scan local usa até 2 arquivos em paralelo. Vários arquivos grandes ainda podem levar minutos, e o progresso é por arquivo.
 - **A primeira verificação do ClamAV carrega o banco** (~10–20 s) para o `clamd`. As seguintes reutilizam o banco; um arquivo individual muito grande ainda pode dominar o tempo.
 - **Não há cancelamento de scan em andamento.** Fechar o app/aba interrompe a UI, não necessariamente o subprocesso do engine.
 

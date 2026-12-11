@@ -445,6 +445,33 @@ async function computeSha256(file, onProgress){
   return hasher.hex();
 }
 
+// VT serial (rate limit); o hash do próximo arquivo roda durante a espera.
+let vtChain = Promise.resolve();
+
+async function finishVt(e){
+  const key = apiKeyInput.value.trim();
+  if(key){ await checkOne(e.id); } else { await scrapeVTOne(e.id); }
+  const cur = files.find(x=>x.id===e.id);
+  if(!cur) return;
+  const clean = vtPassedClean(cur.vt);
+  if(clean && e.size <= VT_FILE_LIMIT_BYTES){
+    if(!cur.local){
+      cur.local = { skipped:true, viaVT:true, id:e.id };
+      if(isSelecting) pendingRender=true; else render();
+    }
+  } else if(e.size <= MAX_LOCAL_UPLOAD_BYTES){
+    enqueueScan(e.id);
+  } else {
+    cur.local = { unsupported: true, reason: 'acima de 10 GiB', id: e.id };
+    if(isSelecting) pendingRender=true; else render();
+  }
+}
+
+function queueVt(e){
+  vtChain = vtChain.then(()=>finishVt(e)).catch(err=>console.error('VT erro', e.name, err));
+  return vtChain;
+}
+
 async function addFiles(list){
   const news = Array.from(list).map(file=>({ id:Math.random().toString(36).slice(2)+Date.now(), name:file.name, size:file.size, fileObj:file, rawFile: file, hash:null, status:'hashing', progress:0, hashed:0, vt:null, local:null }));
   // >650 MiB primeiro (scan local não pode esperar o VT); o resto do menor para o maior.
@@ -476,26 +503,8 @@ async function addFiles(list){
     if(e.status==='done'){
       // Acima do limite do VT, o scan local não espera a consulta ao VT.
       if(e.size > VT_FILE_LIMIT_BYTES && e.size <= MAX_LOCAL_UPLOAD_BYTES) enqueueScan(e.id);
-      // A consulta é por hash; o tamanho não limita o VirusTotal.
-      const key = apiKeyInput.value.trim();
-      if(key){
-        await checkOne(e.id);
-      } else {
-        await scrapeVTOne(e.id);
-      }
-      const cur = files.find(x=>x.id===e.id);
-      const clean = cur && vtPassedClean(cur.vt);
-      if(clean && e.size <= VT_FILE_LIMIT_BYTES){
-        if(cur && !cur.local){
-          cur.local = { skipped:true, viaVT:true, id:e.id };
-          if(isSelecting) pendingRender=true; else render();
-        }
-      } else if(e.size <= MAX_LOCAL_UPLOAD_BYTES){
-        enqueueScan(e.id);
-      } else if(cur){
-        cur.local = { unsupported: true, reason: 'acima de 10 GiB', id: e.id };
-        if(isSelecting) pendingRender=true; else render();
-      }
+      // O hash do próximo roda enquanto este consulta o VT.
+      queueVt(e);
     }
   }
 }

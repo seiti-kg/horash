@@ -111,7 +111,7 @@ Arquivos acima de 650 MiB furam a fila: são hasheados primeiro, entram no scan 
 
 O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
-Em lote, o scan local mantém **até 2 arquivos concorrentes** e enfileira o restante. Arquivos aguardando aparecem como **na fila** no painel e na tabela. O servidor aceita no máximo **3** `/scan` simultâneos (os demais recebem `503`) e recusa upload se não houver espaço em `%TEMP%` (`507`). Hash e VirusTotal continuam sequenciais.
+Em lote, o scan local mantém **até 2 arquivos concorrentes** e enfileira o restante. Arquivos aguardando aparecem como **na fila** no painel e na tabela. O servidor aceita no máximo **3** `/scan` simultâneos (os demais recebem `503`) e recusa upload se não houver espaço em `%TEMP%` (`507`). O VirusTotal continua sequencial (rate limit), mas o hash do próximo arquivo roda durante a consulta.
 
 | Resultado | Significado |
 |---|---|
