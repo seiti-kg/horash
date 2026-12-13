@@ -99,6 +99,7 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
     start = time.time()
     browser = None
     captured = {"candidates": []}
+    blocked = {"status": None, "retry_after": None}
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=headless, args=["--no-sandbox","--disable-blink-features=AutomationControlled","--disable-dev-shm-usage"])
@@ -126,6 +127,15 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
                     u = resp.url
                     # só captura se URL contém o hash que estamos buscando (evita pegar stats de outro arquivo)
                     if hash_str.lower() not in u.lower():
+                        return
+                    if resp.status in (403, 429):
+                        blocked["status"] = resp.status
+                        try:
+                            ra = resp.headers.get("retry-after")
+                            if ra:
+                                blocked["retry_after"] = int(ra)
+                        except Exception:
+                            pass
                         return
                     if "/api/v3/files/" in u or "/ui/files/" in u or "file_behaviour" in u or "analysis" in u:
                         try:
@@ -158,8 +168,13 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
             resp = page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
             if resp and resp.status in (403,503,429):
                 html = page.content()
-                if "Cloudflare" in html or "captcha" in html.lower():
-                    return {"error": f"VT Cloudflare bloqueou (status {resp.status}). Use API key.", "available": False, "cloudflare": True}
+                retry = 60
+                try:
+                    retry = int(resp.headers.get("retry-after") or 60)
+                except Exception:
+                    pass
+                if resp.status == 429 or "RecaptchaRequiredError" in html or "Cloudflare" in html or "captcha" in html.lower():
+                    return {"error": f"VT bloqueou a consulta (HTTP {resp.status}). Aguarde ~{retry}s ou use API key.", "available": False, "rate_limited": True, "retry_after": retry}
 
             # Espera até capturar results por engine; stats isolado pode vir de outro snapshot.
             for _ in range(12):  # 12*1.2s = ~14s + navegação
@@ -203,11 +218,16 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
             stats, results = _select_capture(captured["candidates"])
             if stats is not None:
                 return {"available": True, "stats": stats, "results": results, "url": url, "time_ms": elapsed, "method": "playwright"}
+            if blocked["status"]:
+                retry = blocked["retry_after"] or 60
+                return {"error": f"VT bloqueou a consulta (HTTP {blocked['status']}). Aguarde ~{retry}s ou use API key.", "available": False, "rate_limited": True, "retry_after": retry, "time_ms": elapsed}
             # Fallback: se VT mostra file not found
             try:
                 html = page.content()
                 if "File not found" in html:
                     return {"error": "Não encontrado no VT (nunca enviado)", "available": False, "time_ms": elapsed}
+                if "RecaptchaRequiredError" in html:
+                    return {"error": "VT pediu captcha. Aguarde ~60s ou use API key.", "available": False, "rate_limited": True, "retry_after": 60, "time_ms": elapsed}
             except:
                 pass
             return {"error": "Não conseguiu extrair stats (DOM mudou ou Cloudflare). Use API key para confiável.", "available": False, "time_ms": elapsed}

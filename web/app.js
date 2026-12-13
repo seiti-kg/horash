@@ -447,12 +447,21 @@ async function computeSha256(file, onProgress){
 
 // VT serial (rate limit); o hash do próximo arquivo roda durante a espera.
 let vtChain = Promise.resolve();
+let vtCooldownUntil = 0;
 
 async function finishVt(e){
   const key = apiKeyInput.value.trim();
   if(key){ await checkOne(e.id); } else { await scrapeVTOne(e.id); }
   const cur = files.find(x=>x.id===e.id);
   if(!cur) return;
+  if(cur.vt?.rateLimited){
+    vtCooldownUntil = Date.now() + (cur.vt.retryAfter || 60) * 1000;
+    if(!e._vtRetried){
+      e._vtRetried = true;
+      queueVt(e);
+      return;
+    }
+  }
   const clean = vtPassedClean(cur.vt);
   if(clean && e.size <= VT_FILE_LIMIT_BYTES){
     if(!cur.local){
@@ -468,7 +477,11 @@ async function finishVt(e){
 }
 
 function queueVt(e){
-  vtChain = vtChain.then(()=>finishVt(e)).catch(err=>console.error('VT erro', e.name, err));
+  vtChain = vtChain.then(async ()=>{
+    const wait = vtCooldownUntil - Date.now();
+    if(wait > 0) await new Promise(r=>setTimeout(r, wait));
+    return finishVt(e);
+  }).catch(err=>console.error('VT erro', e.name, err));
   return vtChain;
 }
 
@@ -699,7 +712,12 @@ async function scrapeVTOne(id){
   try{
     const res = await fetch(`/vt-scrape?hash=${f.hash}`);
     const data = await res.json();
-    if(!res.ok || data.error && !data.stats) throw new Error(data.error || `HTTP ${res.status}`);
+    if(!res.ok || data.error && !data.stats){
+      const err = new Error(data.error || `HTTP ${res.status}`);
+      err.rateLimited = !!data.rate_limited;
+      err.retryAfter = data.retry_after;
+      throw err;
+    }
     if(data.stats){
       f.vt = { loading:false, stats: data.stats, results: data.results, date: null, via:'playwright', time_ms: data.time_ms };
       applyVtResult(f);
@@ -707,8 +725,9 @@ async function scrapeVTOne(id){
       throw new Error(data.error||'Sem stats');
     }
   }catch(e){
-    const msg = e.message.includes('playwright') ? e.message : `Scrape falhou: ${e.message}. Use API key em Config para confiável.`;
-    f.vt = { loading:false, error: msg };
+    const base = e.message || 'erro';
+    const msg = /API key/i.test(base) ? base : `${base}. Use API key em Config para confiável.`;
+    f.vt = { loading:false, error: msg, rateLimited: !!e.rateLimited, retryAfter: e.retryAfter };
   }
   render();
 }
@@ -718,7 +737,7 @@ async function checkOne(id){
   const key = apiKeyInput.value.trim();
   if(!key){ showToast('Cole API key em Config → VirusTotal'); document.querySelector('[data-tab="config"]').click(); return; }
   f.vt = { loading:true }; render();
-  try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; applyVtResult(f); }catch(e){ f.vt = { loading:false, error: e.message }; }
+  try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; applyVtResult(f); }catch(e){ f.vt = { loading:false, error: e.message, rateLimited:/rate limit/i.test(e.message), retryAfter:60 }; }
   render();
 }
 async function checkAllViaApi(){
