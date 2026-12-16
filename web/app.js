@@ -67,7 +67,7 @@ function vtCountsFromResults(results){
 function vtPassedClean(vt){
   if(!vt?.stats || !vt.results || !Object.keys(vt.results).length) return false;
   const stats = vtCounts(vt.stats);
-  if(!vtTotal(stats)) return false;
+  if(!vtTotal(stats) || stats.malicious + stats.suspicious > 0) return false;
   const details = vtCountsFromResults(vt.results);
   return VT_CATEGORIES.every(k => stats[k] === details[k]);
 }
