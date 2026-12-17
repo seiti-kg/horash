@@ -42,7 +42,16 @@ class BrowserTests(unittest.TestCase):
         self.scan = self.enterContext(patch.object(server, "scan_file", side_effect=lambda path: {
             "infected": False, "complete": True, "signatures": [], "summary": "Limpo"
         }))
+        startup_errors = []
+        self.page.on("pageerror", lambda error: startup_errors.append(str(error)))
+        self.page.on("requestfailed", lambda req: startup_errors.append(f"{req.url}: {req.failure}")
+                     if req.resource_type == "script" else None)
         self.page.goto(self.url)
+        self.assertTrue(self.page.evaluate("""() =>
+            typeof addFiles === 'function' && typeof hashInWorker === 'function'
+            && typeof hashPool !== 'undefined' && typeof vtSession !== 'undefined'
+        """), f"Interface incompleta ao carregar a página: {startup_errors}")
+        self.assertEqual(startup_errors, [])
         self.clean = {
             "date": int(time.time()),
             "stats": {"undetected": 10},
@@ -250,7 +259,7 @@ class BrowserTests(unittest.TestCase):
         result = self.js("""async()=>{
           const file = new File([new Uint8Array(50*1024*1024)], 'zero.bin');
           const progress = [];
-          const hash = await hashInWorker(file, (p,n)=>progress.push(n), vtSession.signal);
+          const hash = await hashInWorker(file, (p,n)=>progress.push(n), new AbortController().signal);
           const fallback = await streamSha256(file);
           return [hash, fallback, progress.at(-1)];
         }""")

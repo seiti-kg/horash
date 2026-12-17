@@ -356,6 +356,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    # O Chromium pode pedir os scripts, estilos e ícones em paralelo. A fila
+    # de conexões TCP é independente das três vagas controladas por SCAN_SLOTS.
+    request_queue_size = 32
     # No Windows, SO_REUSEADDR permite um segundo processo "compartilhar" a
     # mesma porta e as requests acabam indo para o servidor antigo. Preferimos
     # falhar e cair na porta efemera.
