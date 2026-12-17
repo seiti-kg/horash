@@ -82,15 +82,10 @@ if __name__ == "__main__":
 
     url = f"http://127.0.0.1:{port}"
 
-    def shutdown_scanners():
-        try:
-            server_mod.stop_clamd()
-        except Exception:
-            pass
-
-    # tenta pywebview (janela nativa)
+    native = None
     try:
         import webview
+        from native_files import NativeFiles
         print("[*] abrindo janela nativa (pywebview/WebView2)...")
         # webview precisa estar no main thread
         window = webview.create_window(
@@ -102,11 +97,12 @@ if __name__ == "__main__":
             text_select=True,
             zoomable=True,
         )
-        # sem console, sem menu extra
+        native = NativeFiles(url, server_mod.SCAN_SLOTS)
+        window.events.before_load += native._reset
+        window.expose(native.choose_files, native.hash_file, native.hash_progress,
+                      native.scan_file, native.release_file)
         webview.start()
         print("[*] janela fechada, encerrando...")
-        shutdown_scanners()
-        os._exit(0)
     except Exception as e:
         print(f"[!] pywebview falhou ({e}), fallback navegador")
         print(f"[*] abrindo {url} no navegador...")
@@ -122,5 +118,9 @@ if __name__ == "__main__":
                 time.sleep(1)
         except KeyboardInterrupt:
             print("\n[*] encerrando...")
-            shutdown_scanners()
-            os._exit(0)
+    finally:
+        if native is not None:
+            native._shutdown()
+        httpd.shutdown()
+        httpd.server_close()
+        server_mod.stop_clamd()

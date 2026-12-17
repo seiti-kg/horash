@@ -1,45 +1,24 @@
 @echo off
-REM build.bat - gera horash.exe leve (~12mb) + setups
-pushd "%~dp0\.."
+setlocal
+pushd "%~dp0\.." || exit /b 1
+if not defined HORASH_BUILD_DIR set "HORASH_BUILD_DIR=%CD%\build"
+if not defined HORASH_DIST_DIR set "HORASH_DIST_DIR=%CD%\dist"
+set "PYINSTALLER_CONFIG_DIR=%HORASH_BUILD_DIR%\pyinstaller-cache"
+set "BUILDPY=%HORASH_BUILD_DIR%\venv\Scripts\python.exe"
 
-echo === horash build ===
-
-python --version >nul 2>nul
-if %ERRORLEVEL% neq 0 (
-    echo [!] python nao encontrado. instale python 3.11+
-    pause
-    exit /b 1
+if not exist "%BUILDPY%" (
+    python -m venv "%HORASH_BUILD_DIR%\venv" || goto fail
 )
-
-python -m PyInstaller --version >nul 2>nul
-if %ERRORLEVEL% neq 0 (
-    echo [*] instalando pyinstaller...
-    python -m pip install -r requirements.txt
-)
-
-echo [*] limpando builds antigos...
-if exist build rmdir /s /q build
-if exist dist rmdir /s /q dist
-
-echo [*] gerando horash.exe leve (horash.spec)...
-python -m PyInstaller horash.spec --noconfirm --clean
-if %ERRORLEVEL% neq 0 (
-    echo [!] build horash.exe falhou
-    popd
-    pause
-    exit /b 1
-)
-
-echo.
-echo === build ok ===
-dir dist\horash.exe | find "horash"
-echo.
-echo para testar: dist\horash.exe
-echo.
-echo para gerar setups (requer Inno Setup 6):
-echo   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" tools\horash_setup.iss
-echo   powershell -ExecutionPolicy Bypass -File tools\bootstrap.ps1
-echo   "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" tools\horash_setup_offline.iss
-echo.
+"%BUILDPY%" -c "import sys; sys.exit(sys.version_info < (3,11) or sys.maxsize < 2**32)" || goto fail
+"%BUILDPY%" -m pip install -r requirements\build.txt || goto fail
+"%BUILDPY%" -m pip check || goto fail
+"%BUILDPY%" -m PyInstaller horash.spec --noconfirm --clean --workpath "%HORASH_BUILD_DIR%\work" --distpath "%HORASH_DIST_DIR%" || goto fail
+if not exist "%HORASH_DIST_DIR%\horash.exe" goto fail
+echo [*] Executavel gerado: "%HORASH_DIST_DIR%\horash.exe"
 popd
-pause
+exit /b 0
+
+:fail
+echo [!] Build falhou. Verifique o Python 3.11+ x64 e as dependencias.
+popd
+exit /b 1

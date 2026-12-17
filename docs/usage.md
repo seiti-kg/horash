@@ -2,116 +2,99 @@
 
 [← README](../README.md) · [Funcionalidades →](features.md) · [Endpoints](reference/endpoints.md)
 
-O horash é instalado como código Python em `%LOCALAPPDATA%\horash`; não há `.exe` publicado nas releases. O instalador baixa o código de `main`, instala as dependências e baixa os engines.
+O instalador coloca o horash em `%LOCALAPPDATA%\horash` com um ambiente Python próprio. O atalho e o comando `horash` usam a mesma instalação.
 
 ## Requisitos
 
-- Windows 10/11 x64.
-- PowerShell 5.1+.
-- Internet na primeira execução (Python, dependências, Chromium, ClamAV, YARA e regras).
-- Python 3.11+ **ou** permissão para o instalador instalar o Python 3.11.9.
-- ~500 MB de disco livre (pode passar de 600 MB com caches do pip/Playwright). Componentes:
-  - ClamAV 1.5.4: ~225 MB de download, ~250–300 MB em disco com o banco.
-  - YARA Forge full: ~20 MB de regras + ~45 MB compiladas.
-  - Chromium do Playwright: ~150 MB.
-  - Dependências Python e o app: dezenas de MB.
-
-O servidor e os engines são específicos de Windows. O app não roda em Linux/macOS.
+- Windows 11 x64 como plataforma principal. Windows 10 x64 é legado e a consulta via Playwright pode ter limitações.
+- PowerShell 5.1+ e Python 3.11+. Se faltar Python compatível, o instalador tenta instalar o Python 3.14 via WinGet.
+- Internet para instalar o app, as dependências, o Chromium e os motores com seus bancos e regras. Com os componentes locais prontos, **Somente local** funciona sem consulta externa.
+- Espaço para o app, o ambiente Python, o navegador, os motores e os arquivos temporários. Ao atualizar, reserve espaço também para a versão anterior. Um scan local pode ocupar em `%TEMP%` o tamanho integral de cada arquivo em processamento.
 
 ## Instalação rápida
 
-Abra um **PowerShell novo** e cole:
+O script abaixo acompanha `main`. Execute em um PowerShell com acesso à internet.
 
 ```ps1
 irm https://raw.githubusercontent.com/seiti-kg/horash/main/tools/install.ps1 | iex
 ```
 
-Depois:
+Para instalar uma versão específica, use o `install.ps1` anexado a uma [release](https://github.com/seiti-kg/horash/releases) gerada pelo novo fluxo. O workflow fixa o commit, a tag e o SHA-256 do anexo `horash.zip`. O instalador verifica o pacote antes da extração. O script antigo da `v0.4.0-beta` ainda busca `main`.
 
-```ps1
-horash
-```
-
-O comando `horash` só existe em um terminal aberto **depois** da instalação, porque o PATH da sessão atual não é recarregado. Também há atalhos na área de trabalho e no menu Iniciar.
+Depois, use o atalho da área de trabalho ou do menu Iniciar. O comando `horash` fica disponível no PATH de um terminal novo.
 
 ## O que o instalador faz
 
-1. Procura um Python real (`python`, `python3` ou `py`) e ignora o alias da Microsoft Store que só abre a loja.
-2. Se não encontrar, tenta `winget install Python.Python.3.11`. Se falhar, baixa o instalador oficial `python-3.11.9-amd64.exe` e instala silenciosamente.
-3. Baixa o zip de `https://github.com/seiti-kg/horash/archive/refs/heads/main.zip` e copia o app para `%LOCALAPPDATA%\horash`, preservando `clamav/` e `yara/` existentes.
-4. Instala `requirements.txt` com `pip` no Python do usuário. Não cria venv. As dependências incluem `pywebview`, `playwright` e `pyinstaller`.
-5. Baixa o Chromium do Playwright (usado pelo scrape do VirusTotal quando não há API key).
-6. Roda `tools/bootstrap.ps1` **somente se** ClamAV, binário do YARA ou regras estiverem faltando.
-7. Cria atalhos na área de trabalho e no menu Iniciar, além do shim `%LOCALAPPDATA%\horash\bin\horash.cmd` adicionado ao PATH do usuário.
-
-O download do ClamAV é fixado em 1.5.4 e tem o SHA-256 conferido antes de substituir a instalação existente. O YARA Forge usa a release `latest`; o checksum é conferido quando a API do GitHub informa o digest.
+1. Procura Python 3.11+ em `python`, `python3` e `py`. Se preciso, tenta instalar o 3.14 via WinGet. Se essa etapa falhar, instale o Python e execute novamente o instalador.
+2. Baixa e extrai a revisão indicada no script. Prepara os arquivos em uma pasta temporária da instalação e cria `.venv` no destino definitivo, guardando o ambiente anterior durante a troca.
+3. Instala as dependências em `.venv`, tenta instalar Chromium e valida os módulos do app antes de substituir o código. Uma falha na preparação ou troca aciona a restauração dos arquivos anteriores.
+4. Executa `tools/bootstrap.ps1 -only-missing` para verificar os componentes e atualizar motores ausentes ou antigos. As versões de referência são ClamAV 1.5.5 e YARA 4.6.0. Os instaladores conferem o SHA-256 dos respectivos pacotes x64.
+5. Cria os atalhos e adiciona `%LOCALAPPDATA%\horash\bin` ao PATH do usuário. Se houver aviso de instalação parcial, confira Chromium e o estado dos motores na aba **Config**.
 
 ## Executar
 
 ```ps1
-horash                  # instalação via install.ps1 (terminal novo)
-python src/main.py      # checkout de dev: janela pywebview
-python src/server.py    # só o servidor; use a URL impressa (preferida http://127.0.0.1:8765)
-horash.bat              # launcher no Explorer (ignora o alias da Store)
+horash                  # instalação via install.ps1 em terminal novo
+.\horash.bat            # na pasta do aplicativo ou do repositório
+python src/main.py      # no ambiente de desenvolvimento
+python src/server.py    # somente servidor, na URL impressa no console
 ```
 
-- O `main.py` tenta a porta preferida **8765**; se ela estiver ocupada ou reservada pelo Windows, usa uma porta efêmera e abre a URL correta.
-- O `server.py` sobe apenas em loopback e serve a UI de `web/`; a porta real aparece no console.
-- O `horash.bat` usa o diretório do próprio arquivo (não o cwd) e mantém a janela aberta ao sair.
+O servidor usa apenas loopback, de preferência na porta **8765**. Se a porta estiver ocupada ou reservada, o sistema escolhe outra. A janela nativa abre a URL correta.
+
+**Ao fechar a janela nativa**, o servidor termina as requisições em andamento, limpa os temporários e encerra o daemon que iniciou. Isso pode levar algum tempo se houver um scan ativo. O `horash.bat` sai sem pedir uma tecla. O console aberto para o atalho fecha, enquanto um terminal pré-existente volta ao prompt.
+
+Se a janela nativa falhar e o app abrir no navegador, feche o servidor com **Ctrl+C** no terminal. Fechar só a aba do navegador limpa a sessão da página e deixa o servidor ativo.
 
 ## Bandeja
 
-- Arraste arquivos para a área de drop, clique em **Selecionar** ou use **Ctrl+V**.
-- Vários arquivos são aceitos; a tabela é compacta e rola dentro de uma altura fixa.
-- Clique em uma linha para abrir o painel lateral com hash completo, VirusTotal, scan local e ações.
-- **Copiar hashes** copia `nome  hash` por linha.
-- **Limpar** esvazia a bandeja. Fechar ou recarregar a página também limpa tudo (sem `localStorage`).
-- O arquivo precisa continuar na bandeja para o **Scan Local**. Depois de fechar/recarregar, selecione o arquivo de novo.
+1. Escolha a forma de consulta **antes** de adicionar arquivos. Em **Somente local**, o hash fica no dispositivo e os controles do VirusTotal são desativados. No modo padrão, o horash consulta o hash no VT.
+2. Arraste arquivos, clique em **Selecionar**, use **Ctrl+V** ou clique em **Direto do disco** na janela nativa. A tabela aparece em ordem crescente de tamanho. A barra de progresso conta arquivos finalizados, inclusive erros e casos sem suporte, sem estimar tempo restante.
+3. Selecione uma linha para conferir SHA-256, resultados por motor, cobertura do VT e motivo de um scan pendente. A aba **Config** mostra opções de consulta e saúde dos motores. O botão **?** abre a ajuda.
+4. **Limpar** descarta a lista e a fila pendente. Um scan que já chegou ao servidor pode terminar em segundo plano. Para arquivos acima de 2000 MiB selecionados diretamente, a limpeza também solicita a interrupção do YARA. Recarregar ou fechar a página limpa também a chave da API.
+
+Se ativar **Somente local** durante o lote, o horash cancela consultas pendentes na interface e libera o scan dos arquivos elegíveis. Uma requisição já enviada pode ter chegado ao VT ou ao servidor local. Desmarcar a opção não consulta retroativamente os arquivos processados em modo local.
 
 ## 1. Hash local
 
-O SHA-256 é calculado no seu dispositivo; o arquivo não é enviado ao VirusTotal.
+Em **Config → Hash local**, escolha um ou dois arquivos simultâneos. A fila é compartilhada entre lotes da sessão. Uma vaga é o padrão. A segunda pode acelerar lotes em SSD, com maior consumo de memória.
 
-- Arquivos **< 50 MiB**: `WebCrypto` (`crypto.subtle.digest`), com o arquivo inteiro em memória.
-- Arquivos **≥ 50 MiB**: `js-sha256` em streaming de **4 MiB**, sem carregar o arquivo inteiro na RAM.
-- O progresso aparece na coluna SHA-256; acima de 50 MiB também mostra bytes processados.
+O seletor **Direto do disco** usa o SHA-256 do Python em blocos. Para as demais entradas, abaixo de **50 MiB**, o horash usa WebCrypto com o arquivo inteiro em memória. A partir de **50 MiB**, calcula o SHA-256 em blocos de **4 MiB** com `js-sha256` em Web Worker. Caso o Worker falhe, a página processa os blocos. O progresso aparece na coluna SHA-256.
 
 ## 2. VirusTotal por hash
 
-Ao terminar o hash de **qualquer arquivo**, a consulta ao VT começa automaticamente. O horash envia **apenas o hash**, nunca o arquivo; portanto o tamanho do arquivo não limita a consulta.
-
-| Modo | Como funciona |
+| Modo | Fluxo |
 |---|---|
-| Com API key | Consulta `https://www.virustotal.com/api/v3/files/{hash}` direto do navegador. A tabela mostra `X / N` e os logs por engine. |
-| Sem API key | O servidor local abre o site do VT com Playwright/Chromium headless e intercepta os stats. Mais lento (~25 s) e sujeito a Cloudflare. |
-| Acima de 10 GiB | Hash + VT por hash; o app não envia o arquivo para o scan local. |
+| Somente local | Nenhuma consulta ao VT. Os arquivos elegíveis seguem diretamente para o scan local. |
+| Automático com chave | A página acessa a API do VirusTotal diretamente, enviando o hash e a chave. |
+| Automático sem chave | O servidor local consulta o hash no site do VirusTotal via Playwright e Chromium. Bloqueios ou mudanças no site podem interromper essa consulta. |
 
-Detalhes:
+Digite a chave em **Config → VirusTotal API**. Ela fica em memória até o encerramento da sessão e não passa pelo servidor local. O horash nunca envia os bytes do arquivo ao VirusTotal.
 
-- `N` é o total de engines que responderam naquele momento (hoje normalmente ~72); o número não é fixo.
-- `404`/“Não encontrado no VT” significa que ninguém enviou aquele arquivo ao VT ainda. O horash não faz upload.
-- A API pública tem limite de ~4 requisições/minuto. O botão **API VT** em lote espera ~16 s entre arquivos para respeitar o limite.
-- Se a consulta ao VT falhar (404, 429, key inválida, Cloudflare), o scan local roda automaticamente.
-- Se o VT acusar detecção, o scan local também roda, para confirmar por assinatura.
-- Se o VT validar o arquivo como limpo (sem detecção e resumo coerente com os detalhes) e o arquivo tiver até 650 MiB, o scan local é marcado como **"VT usado"** e não roda sozinho.
-- Arquivos acima de 650 MiB (limite de upload do VT) entram no scan local mesmo com VT limpo; o botão **Scan Local** continua disponível para qualquer arquivo.
-- O botão **VT anônimo** abre o relatório no Chrome (`--incognito`), Edge (`--inprivate`) ou Firefox (`--private-window`). Sem esses navegadores, abre no navegador padrão sem modo privado.
+As consultas manuais e automáticas compartilham uma fila. Consultas pendentes para o mesmo hash e chave podem compartilhar a resposta. Há pelo menos 16 s entre inícios de consultas pela API. A [API pública](https://docs.virustotal.com/reference/public-vs-premium-api) prevê 4 consultas por minuto e 500 por dia. O intervalo não controla o consumo diário da chave em outros aplicativos.
 
-A API key fica apenas na memória do campo **Config → VirusTotal API** e é enviada direto para `virustotal.com`; o servidor local nunca a recebe. Ela é limpa ao fechar/recarregar a página. Veja [segurança e privacidade](security.md).
+Um bloqueio temporário libera o scan local dos arquivos elegíveis que ainda aguardam o VT. A fila aguarda o intervalo indicado pelo serviço ou 60 s na ausência dessa informação e tenta uma vez mais. Quando não há relatório, a interface sinaliza a falha e permite análise local dentro dos limites de tamanho.
+
+O painel mostra a origem, a data disponível, a proporção de motores com análise válida e as detecções. O horash marca **VT usado** quando todos os critérios abaixo são atendidos.
+
+- Arquivo não vazio de até **650 MiB**.
+- Relatório com data conhecida dos últimos **30 dias**, sem data futura.
+- Ao menos **10** resultados `undetected` ou `harmless`, cobrindo **80% ou mais** do total de motores listados.
+- Nenhuma detecção maliciosa ou suspeita, categorias conhecidas, capturas sem conflito e contagens iguais no resumo e nos detalhes.
+
+Esses limites são critérios do horash. Um resultado **Inconclusivo** exige scan local quando possível. A ação **VT anônimo** tenta abrir o relatório em janela privada de um navegador compatível. O navegador padrão pode ser usado sem modo privado se a abertura privada falhar.
 
 ## 3. Scan local
 
-O scan local roda quando:
+O horash analisa arquivos não vazios (até **10 GiB** por upload e sem esse teto em **Direto do disco**) quando o modo **Somente local** está ativo, quando o VT não atende aos critérios de dispensa ou quando você solicita **Scan local**. Um pedido manual inclui os arquivos com hash já dispensados pelo VT. Uma resposta posterior do VT pode remover apenas um pedido automático que ainda espera vaga.
 
-- o VT não validou o arquivo como limpo (sem resultado, detecção ou resumo divergente) e o arquivo tem até **10 GiB**;
-- o arquivo passa de **650 MiB** (limite de upload do VT) e tem até **10 GiB**, mesmo com VT limpo; ou
-- você clica em **Scan Local** (individual ou em lote).
+Arquivos com **mais de 650 MiB** e scan disponível têm prioridade para o hash e para o scan. Eles entram na fila local logo após o hash, sem aguardar o VT. Dentro de cada grupo, o menor arquivo vem primeiro. Outros scans já iniciados continuam. No lote manual, todos os candidatos entram na fila antes da escolha das próximas duas vagas.
 
-Arquivos acima de 650 MiB furam a fila: são hasheados primeiro, entram no scan local logo após o hash (sem esperar o VT) e rodam antes dos demais. O resto segue do menor para o maior. A tabela também lista os arquivos do menor para o maior.
+Um arquivo vazio recebe SHA-256 e exibe **N/A** no scan local. Acima de 10 GiB, a interface mostra **N/A** se a entrada precisar de upload. Nos dois casos, a consulta por hash permanece disponível no modo automático.
 
 O navegador envia os bytes para `POST /scan` no mesmo servidor que serve a UI; o servidor grava um temporário, roda **ClamAV + YARA** e apaga o temporário ao final. O arquivo não sai da máquina. Os dois engines rodam em paralelo; o ClamAV usa um `clamd` local, então a primeira verificação carrega o banco e as seguintes são mais rápidas.
 
-Em lote, o scan local mantém **até 2 arquivos concorrentes** e enfileira o restante. Arquivos aguardando aparecem como **na fila** no painel e na tabela. O servidor aceita no máximo **3** `/scan` simultâneos (os demais recebem `503`) e recusa upload se não houver espaço em `%TEMP%` (`507`). O VirusTotal continua sequencial (rate limit), mas o hash do próximo arquivo roda durante a consulta.
+Em lote, o scan local mantém **até 2 arquivos concorrentes**. Acima de 2000 MiB, o horash executa um YARA por vez e reserva a segunda vaga para arquivos menores. Arquivos aguardando aparecem como **na fila** no painel e na tabela. O servidor aceita no máximo **3** `/scan` simultâneos (os demais recebem `503`) e recusa upload se não houver espaço em `%TEMP%` (`507`). O VirusTotal continua sequencial (rate limit), mas o hash do próximo arquivo roda durante a consulta.
 
 | Resultado | Significado |
 |---|---|
@@ -123,33 +106,34 @@ Em lote, o scan local mantém **até 2 arquivos concorrentes** e enfileira o res
 Limites dos engines:
 
 - ClamAV cobre até **2000 MiB (~2,1 GB)**. Acima disso ele é ignorado e o resultado fica parcial; o YARA ainda roda.
-- Timeout: ClamAV 600 s; YARA 300 s.
+- O ClamAV tem 600 s para concluir. O YARA com a base compilada tem 300 s ou 600 s para arquivos acima de 2000 MiB.
 - Se o ClamAV não estiver instalado e o YARA estiver, o resultado ainda é **parcial**, nunca “Limpo” silencioso.
 
-O rodapé e a aba **Config** mostram a saúde de ClamAV/YARA (`/health/scan`). O servidor é verificado a cada 5 s e os engines a cada 7 s.
+A bandeja e a aba **Config** mostram o estado e as versões disponíveis dos motores (`/health/scan`). Um alerta de ClamAV desatualizado exige atualização do executável. A data de modificação local de `daily` é uma informação separada sobre o banco. O servidor é verificado a cada 5 s e os engines a cada 7 s.
 
 ### Arquivos acima de 10 GiB
 
-O hash SHA-256 continua funcionando e a consulta ao VT por hash também. O que não existe é o upload para o scan local: o servidor responde `413` acima de 10 GiB, e a UI mostra o scan local como **N/A**.
+Na janela nativa, clique em **Direto do disco** e escolha arquivos regulares de uma unidade local. O horash verifica o conteúdo uma segunda vez antes de analisar e mantém a leitura protegida contra gravações durante o scan. Se o arquivo mudar, selecione-o novamente. O hash continua sujeito ao modo de consulta escolhido.
 
-Para analisar localmente sem passar pelo upload, use o caminho do arquivo:
+No navegador, ao arrastar, colar ou usar **Selecionar**, a interface exibe **N/A** e evita o upload acima desse limite. Se um cliente HTTP enviar mais de 10 GiB, o servidor responde `413`.
+
+Para analisar por caminho na instalação via PowerShell, use o comando abaixo.
 
 ```ps1
-python src/scanner.py D:\caminho\arquivo-grande.bin
+$root = "$env:LOCALAPPDATA\horash"
+& "$root\.venv\Scripts\python.exe" "$root\src\scanner.py" "D:\caminho\arquivo-grande.bin"
 ```
 
-Nesse modo o ClamAV continua limitado a 2000 MiB (é ignorado acima disso) e o YARA roda no caminho diretamente, com timeout de 300 s. O resultado tende a ser **Parcial**. Outra opção é uma ferramenta externa de AV/EDR que aceite o arquivo por caminho.
-
-Aumentar o limite de upload não resolve bem: seriam necessários 10+ GiB em `%TEMP%`, o ClamAV não cobre acima de 2 GiB e o YARA tem timeout. O ganho real para arquivos gigantes é a consulta por hash no VT.
+Nesse modo o ClamAV continua limitado a 2000 MiB (é ignorado acima disso) e o YARA roda no caminho diretamente, com até 600 s para arquivos desse porte. O resultado tende a ser **Parcial**. Outra opção é uma ferramenta externa de AV/EDR que aceite o arquivo por caminho.
 
 ## Ações em lote
 
 | Botão | Efeito |
 |---|---|
 | Copiar hashes | Copia todos os hashes no formato `nome  hash`. |
-| Abrir VT | Abre todos os relatórios em abas anônimas via servidor, em sequência. Sem servidor, copia os links e tenta abrir popups. |
-| API VT | Consulta todos via API key, com ~16 s entre requisições. |
-| Scan local | Enfileira todos os arquivos para ClamAV + YARA, com até 2 scans concorrentes. |
+| Abrir VT | Solicita abertura dos relatórios em sequência, preferindo o modo privado. Desativado em **Somente local**. |
+| API VT | Consulta os hashes pela API. Desativado em **Somente local**. |
+| Scan local | Enfileira arquivos elegíveis que já têm hash, com até dois scans ativos. |
 | Limpar | Esvazia a bandeja. |
 
 ## Config
@@ -160,7 +144,7 @@ Aumentar o limite de upload não resolve bem: seriam necessários 10+ GiB em `%T
 
 ## Automação e CLI
 
-O horash é primariamente uma UI, mas expõe três pontos de automação:
+Os exemplos com `python src/...` partem da raiz do repositório. Na instalação por PowerShell, use `%LOCALAPPDATA%\horash` como diretório e substitua `python` por `.venv\Scripts\python.exe`.
 
 ### Servidor HTTP
 
@@ -213,20 +197,12 @@ Códigos de saída:
 | `python src/main.py` | `0` | Janela fechada. |
 | `python src/main.py` | `1` | O servidor não subiu dentro de 10 s ou não conseguiu abrir socket. |
 | `python src/server.py` | — | Processo de longa duração; `Ctrl+C` encerra. |
-| `horash.bat` | `0` | Python encontrado e app executado. |
-| `horash.bat` | `1` | Nenhum Python real encontrado. |
+| `horash.bat` | `0` | Aplicativo encerrado normalmente. |
+| `horash.bat` | `1` | Nenhum Python compatível encontrado ou app encerrado com erro de código 1. |
 
 ## Atualizar
 
-O mesmo comando atualiza o código:
-
-```ps1
-irm https://raw.githubusercontent.com/seiti-kg/horash/main/tools/install.ps1 | iex
-```
-
-- O código em `%LOCALAPPDATA%\horash` é substituído.
-- `clamav/` e `yara/` são preservados.
-- Se os engines já existem, o instalador **não** baixa assinaturas/regras novas.
+Feche o horash e execute novamente o instalador do [canal escolhido](#instalação-rápida). A atualização do aplicativo verifica motores ausentes ou antigos. Os bancos e regras existentes podem ser reutilizados. Para trabalhar com a versão nova, abra novamente o horash e confira os motores na aba **Config**.
 
 Para atualizar as assinaturas do ClamAV:
 
@@ -243,6 +219,17 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\horash\tools\install
 
 `-Package` aceita `core`, `extended` ou `full`.
 
+### Agendamento opcional do FreshClam
+
+O instalador deixa o agendamento desativado. A prévia mostra o executável e o horário da instalação PowerShell. A tarefa diária roda na conta atual, enquanto a sessão estiver aberta, sem guardar senha. O Agendador do Windows pode recusar o cadastro por política local.
+
+```ps1
+$script = "$env:LOCALAPPDATA\horash\tools\schedule_freshclam.ps1"
+& $script                              # Apenas prévia
+& $script -Action Enable -At '09:00'   # Habilitar ou trocar o horário
+& $script -Action Disable              # Remover a tarefa do horash
+```
+
 ## Desinstalar
 
 ```ps1
@@ -251,7 +238,7 @@ powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\horash\tools\uninsta
 
 O desinstalador remove:
 
-- a pasta `%LOCALAPPDATA%\horash` (inclui ClamAV, YARA, docs e shim);
+- a pasta `%LOCALAPPDATA%\horash`, incluindo `.venv`, ClamAV, YARA, docs e shim;
 - os atalhos da área de trabalho e do menu Iniciar;
 - o diretório do shim do PATH do usuário.
 
@@ -264,18 +251,13 @@ Ele **não** remove:
 
 ## Instaladores `.exe` (opcional, build local)
 
-O repositório tem dois instaladores Inno Setup:
-
-- `tools/horash_setup.iss`: setup leve (~12 MB), baixa os engines sob demanda.
-- `tools/horash_setup_offline.iss`: setup offline (~400 MB), embute ClamAV/YARA.
-
-Eles **não são publicados nas releases**; são artefatos de build local. Veja [desenvolvimento](development.md#build).
+Há dois projetos Inno Setup para build local. `tools/horash_setup.iss` baixa os motores durante a instalação. `tools/horash_setup_offline.iss` inclui os motores no pacote. A consulta ao VT sempre requer rede e a consulta pelo site também depende de Chromium disponível. As releases públicas distribuem scripts. Veja [desenvolvimento](development.md#build).
 
 ## Sessão e privacidade
 
 - Sem `localStorage`, cookies ou telemetria.
 - A bandeja e a API key vivem só na memória e são limpas em `beforeunload`.
-- O hash vai ao VT; os bytes vão apenas para `127.0.0.1` e para os processos do ClamAV/YARA.
+- O modo automático envia o hash ao VT. Em **Somente local**, o hash permanece na máquina. Os bytes do scan local passam por `127.0.0.1` e pelos motores locais.
 - O temporário é apagado no `finally` do `/scan`; isso **não** é apagamento seguro e uma queda do processo pode deixar o arquivo em `%TEMP%`.
 
 Veja [funcionalidades e limites](features.md) e [segurança e privacidade](security.md).
@@ -292,7 +274,7 @@ Abra um terminal novo. Confira se `%LOCALAPPDATA%\horash\bin` está no PATH do u
 
 **Smart App Control bloqueia um `.exe` construído localmente**
 
-O `.exe` não é assinado. Use `horash.bat` ou rode via Python; o `horash.bat` chama um `python.exe` assinado e costuma passar pelo SAC.
+O executável local não é assinado. Consulte a política de software do seu ambiente antes de instalar.
 
 **ClamAV ou YARA aparecem como indisponíveis**
 
@@ -307,10 +289,10 @@ Verifique também `/health/scan` na URL/porta impressa pelo app.
 O scrape depende de Chromium, rede e do Cloudflare do VT. Reinstale o browser:
 
 ```ps1
-python -m playwright install chromium
+& "$env:LOCALAPPDATA\horash\.venv\Scripts\python.exe" -m playwright install chromium
 ```
 
-Para resultado confiável, use uma API key em **Config → VirusTotal API**. Veja [limitações](features.md#limitações-conhecidas).
+Você também pode usar uma chave em **Config → VirusTotal API** ou selecionar **Somente local**. Veja [limitações](features.md#limitações-conhecidas).
 
 **A porta 8765 está ocupada ou reservada**
 

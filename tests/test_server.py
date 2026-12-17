@@ -137,6 +137,43 @@ class ServerTests(unittest.TestCase):
             )
         self.assertEqual(status, 507)
 
+    def test_reserved_bytes_are_counted(self):
+        with patch.object(server.shutil, "disk_usage", return_value=SimpleNamespace(
+            free=server.TEMP_MARGIN_BYTES + 5
+        )):
+            self.assertTrue(server.reserve_upload(4))
+            try:
+                self.assertFalse(server.reserve_upload(2))
+            finally:
+                server.release_upload(4)
+
+    def test_upload_timeout_releases_space_and_file(self):
+        released = threading.Event()
+        original = server.tempfile.NamedTemporaryFile
+        paths = []
+
+        def track(**kwargs):
+            tmp = original(**kwargs)
+            paths.append(Path(tmp.name))
+            return tmp
+
+        with patch.object(server.Handler, "timeout", 0.2), patch.object(
+            server.tempfile, "NamedTemporaryFile", side_effect=track
+        ), patch.object(server, "SCAN_SLOTS") as slots:
+            slots.release.side_effect = released.set
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+            try:
+                conn.request("POST", "/scan", body=b"a", headers={"Content-Length": "3"})
+                response = conn.getresponse()
+                self.assertEqual(response.status, 408)
+                response.read()
+            finally:
+                conn.close()
+            self.assertTrue(released.wait(3))
+            self.assertEqual(len(paths), 1)
+            self.assertFalse(paths[0].exists())
+        self.assertEqual(server.UPLOAD_PENDING, 0)
+
     def test_empty_upload_is_rejected(self):
         status, _ = self.request("POST", "/scan", headers={"Content-Length": "0"}, body=b"")
         self.assertEqual(status, 400)

@@ -1,0 +1,13 @@
+{
+  "mode": "interactive",
+  "granularity": "standard",
+  "commit_docs": true,
+  "workflow": {
+    "plan_check": true,
+    "nyquist_validation": true,
+    "ai_integration_phase": false,
+    "verifier": true,
+    "auto_advance": false,
+    "use_worktrees": false
+  }
+}

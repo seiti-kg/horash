@@ -7,6 +7,8 @@
 ```ps1
 git clone https://github.com/seiti-kg/horash.git
 cd horash
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 
 # baixa ClamAV + YARA full (primeira vez: ~10+ min).
@@ -23,7 +25,7 @@ python src/server.py               # só o servidor; use a porta impressa (prefe
 horash.bat
 ```
 
-O `horash.bat` usa o diretório do próprio arquivo (não o cwd) e ignora o alias da Microsoft Store.
+O `horash.bat` procura o Python de `.venv` ao lado do launcher e depois verifica `python`, `python3` e `py`. O processo devolve o controle ao terminal ao fechar a janela, após a limpeza do servidor.
 
 ## Estrutura do código
 
@@ -40,10 +42,18 @@ O `horash.bat` usa o diretório do próprio arquivo (não o cwd) e ignora o alia
 ## Testes
 
 ```ps1
+python -m pip install -r requirements/test.txt
+python -m playwright install chromium
+Get-ChildItem tests/test_*.ps1 | ForEach-Object {
+    powershell -NoProfile -ExecutionPolicy Bypass -File $_.FullName
+    if ($LASTEXITCODE) { throw $_.Name }
+}
 python -m unittest discover -s tests -v
 ```
 
-A suíte usa apenas a stdlib (`unittest`). Não exige ClamAV/YARA instalados: os engines são mockados. Cobre:
+A suíte usa `unittest`. Sem o pacote Playwright, os casos de navegador são pulados. Com Playwright, instale também o Chromium. A integração opcional de `yara-python` usa uma regra benigna. O CI instala ambos. As consultas ao VT são simuladas localmente.
+
+- fluxo de upload, limites, concorrência, deduplicação, Worker e decisões da UI (`tests/test_ui.py`);
 
 - contrato de veredito (`tests/test_scanner.py`): limpo, infectado, parcial, engine indisponível, nenhum engine;
 - seleção de regras: full vs fallback, `.yarc` mais novo vs fonte;
@@ -59,87 +69,78 @@ Rode também `python -m compileall -q src tests` antes de enviar.
 
 - `HORASH_CLAMD=0`: desativa o daemon e usa `clamscan` (útil para comparar desempenho ou isolar falhas).
 - `HORASH_CLAMD_PORT=33110`: muda a porta local do daemon.
-- `HORASH_OFFLINE=1`: build PyInstaller com ClamAV/YARA embutidos.
 
 ## Lint
 
-Não há lint, formatter ou type checker configurado no repositório. O CI valida a sintaxe com `compileall` e roda a suíte; não há etapa separada de lint. Se `ruff`/`flake8` for adicionado, configure a etapa no CI e documente o comando aqui antes de torná-lo obrigatório.
+Execute `python -m ruff check src tests --select F,E9`, `node --check web/app.js` e `node --check web/hash-worker.js`. Os workflows de CI e release rodam as mesmas verificações.
 
 ## CI
 
 `.github/workflows/ci.yml` roda em `windows-latest` a cada push/PR:
 
 1. checkout;
-2. Python 3.11;
+2. Python 3.11 e 3.14, Node 24, dependências de teste, Chromium, lint, sintaxe JavaScript e testes PowerShell;
 3. `python -m compileall -q src tests`;
 4. `python -m unittest discover -s tests -v`.
 
 ## Build
 
-### Executável leve
+### Executável Windows
 
 ```ps1
-python -m PyInstaller horash.spec --noconfirm --clean
-# dist/horash.exe (~12 MB)
-```
-
-O spec embute `web/` e `src/`, mas não embute ClamAV/YARA. Nesse modo o app usa os engines instalados ao lado do exe ou baixados pelo `bootstrap.ps1`.
-
-### Executável offline
-
-```ps1
-$env:HORASH_OFFLINE = "1"
+python -m pip install -r requirements/build.txt
 python -m PyInstaller horash.spec --noconfirm --clean
 ```
 
-Com `HORASH_OFFLINE=1`, o spec inclui `clamav/` e `yara/` no bundle (é preciso ter rodado o bootstrap antes).
+Os dois instaladores usam o mesmo `dist/horash.exe`. O executável leva a interface e o backend. Os motores e os bancos ficam ao lado dele. O scrape requer Chromium compatível com a versão do Playwright. A API e o modo somente local dispensam esse download.
 
 ### Instaladores Inno Setup
 
-Requer Inno Setup 6:
+Use `scripts\build_setup.bat --online` para gerar apenas a variante online. As duas usam `%LOCALAPPDATA%\Programs\horash`, separado do destino PowerShell. O build do setup requer Inno Setup 6.3+ e dados locais para a variante offline. O script de setup recompila o executável antes de criar os instaladores.
 
 ```ps1
-iscc tools\horash_setup.iss
-iscc tools\horash_setup_offline.iss
+.\scripts\build_setup.bat
 ```
 
-- `horash_setup.exe` (~12 MB): baixa os engines sob demanda.
-- `horash_setup_offline.exe` (~400 MB): inclui ClamAV/YARA.
+- `horash_setup.exe`: baixa os engines sob demanda.
+- `horash_setup_offline.exe`: inclui ClamAV/YARA.
 
-Os scripts `scripts\build.bat` e `scripts\build_setup.bat` automatizam a sequência.
+Para gerar apenas o executável, use `scripts\build.bat`. O ambiente de build fica em `build/venv`. Defina `HORASH_BUILD_DIR` e `HORASH_DIST_DIR` com caminhos absolutos para separar artefatos.
 
-Os `.exe`/setups são artefatos **locais**; as releases publicam apenas os scripts `.ps1` (veja abaixo).
+Os `.exe`/setups são artefatos **locais**; as releases publicam o ZIP de código e os scripts `.ps1` (veja abaixo).
+
+## Validação em Windows
+
+- `python scripts/check_window.py` usa a janela WebView2 oculta e os motores reais, com um arquivo benigno gerado pelo teste. Apenas a escolha do arquivo é simulada.
+- `python scripts/benchmark_hash.py` compara uma e duas vagas. A medição de memória usa `psutil` quando disponível.
+- O [roteiro manual](validacao-0.4.1-beta.md) reúne os procedimentos, resultados esperados e bloqueios.
 
 ## Release
 
 `.github/workflows/release.yml` dispara em tags `v*` (e `workflow_dispatch`):
 
-1. roda `compileall` e a suíte de testes;
-2. publica no GitHub Release:
+1. roda lint, validação de sintaxe, `compileall` e a suíte de testes;
+2. publica no GitHub Release somente quando a referência é uma tag `v*`:
    - `tools/install.ps1`
    - `tools/uninstall.ps1`
    - `tools/bootstrap.ps1`
+   - `horash.zip` gerado do commit verificado
 3. gera release notes automaticamente;
 4. marca como prerelease quando a tag contém `-beta`.
 
 Fluxo:
 
 ```ps1
-git tag v0.4.0-beta
-git push origin v0.4.0-beta
+$tag = "v" + (python -c "from src.version import __version__; print(__version__)")
+git tag $tag
+if ($LASTEXITCODE -eq 0) { git push origin $tag }
 ```
 
-Não há upload de binários. Quem instala usa `install.ps1`, que baixa o código de `main`.
+O job de publicação valida a versão da tag e grava o commit, a tag e o SHA-256 do ZIP em `install.ps1` antes de anexá-lo à release. O script obtido diretamente do branch continua baixando `main`. As releases anteriores mantêm o comportamento original.
 
 ## Versionamento
 
-Mantenha em sincronia:
-
-- `src/version.py` (`__version__`) — usado por `/ping` e `server_version`;
-- `tools/horash_setup.iss` e `tools/horash_setup_offline.iss` (`MyAppVersion`) — exibidos pelo Inno Setup;
-- `docs/features.md` (status atual) — versão, última tag e estado de release.
-
-Atualize os três ao taguear uma release.
+Defina a versão apenas em `src/version.py`. O servidor, o build e a validação da tag usam esse valor. Ao publicar, registre o estado em [funcionalidades](features.md) e no histórico.
 
 Para ver o estado atual do checkout:
 
@@ -151,7 +152,7 @@ git log --oneline "$tag..HEAD"
 
 ## Convenções
 
-- Python 3.11+; servidor e testes usam apenas stdlib.
+- Python 3.11+; servidor HTTP e testes unitários básicos usam a stdlib.
 - Windows é a plataforma-alvo; use caminhos e APIs compatíveis.
 - Não introduza persistência (banco, `localStorage`, cookies) sem decisão explícita.
 - Não adicione dependência externa na UI; nada de CDN/fontes remotas.

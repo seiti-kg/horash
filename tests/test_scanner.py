@@ -127,7 +127,34 @@ class ClamdTests(unittest.TestCase):
         self.assertIn("TCPAddr 127.0.0.1", text)
         self.assertIn("MaxScanSize 2000M", text)
 
+    def test_unsupported_clamav_returns_partial(self):
+        for version in ("1.5.4", "1.4.6", None):
+            with self.subTest(version=version), patch.object(
+                scanner, "find_clamscan", return_value="clamscan.exe"
+            ), patch.object(scanner, "binary_version", return_value=version), patch.object(
+                scanner, "scan_with_yara", return_value=CLEAN
+            ), patch.object(scanner, "_scan_with_clamd") as daemon:
+                result = scanner.scan_file(__file__)
+                daemon.assert_not_called()
+                self.assertFalse(result["complete"])
+                self.assertIn("atualize", result["clamav"]["reason"])
+
+    def test_version_floor_and_daemon_response(self):
+        for version in ("1.4.7", "1.5.5", "1.6.0"):
+            self.assertTrue(scanner._supported_clamav(version))
+        self.assertEqual(scanner._parse_version("ClamAV 1.5.5/1234/Today"), "1.5.5")
+        self.assertIsNone(scanner._parse_version("UNKNOWN COMMAND"))
+
+    def test_unrelated_listener_is_not_used(self):
+        with patch.object(scanner, "CLAMD_ENABLED", True), patch.object(
+            scanner, "_clamd_failed", False
+        ), patch.object(scanner, "_clamd_conf", None), patch.object(
+            scanner, "binary_version", return_value="1.5.5"
+        ), patch.object(scanner, "_clamd_port_open", return_value=True):
+            self.assertIsNone(scanner._ensure_clamd())
+
     def test_scan_prefers_daemon(self):
+        self.enterContext(patch.object(scanner, "binary_version", return_value="1.5.5"))
         with patch.object(scanner, "find_clamscan", return_value="clamscan.exe"), patch.object(
             scanner.os.path, "getsize", return_value=10
         ), patch.object(scanner, "CLAMD_ENABLED", True), patch.object(
@@ -209,6 +236,50 @@ class RuleSelectionTests(unittest.TestCase):
         self.assertEqual(run.call_args[0][0][:2], ["yara64.exe", "rules.yar"])
 
 
+@unittest.skipUnless(os.name == "nt", "Windows memory management")
+class LargeYaraTests(unittest.TestCase):
+    def test_limit_applies_to_child_only(self):
+        with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                              stdin=subprocess.PIPE) as proc:
+            try:
+                self.assertTrue(scanner._limit_yara_memory(proc.pid))
+            finally:
+                proc.communicate(timeout=15)
+
+    def test_large_scan_uses_longer_deadline_without_affecting_small_files(self):
+        with patch.object(scanner.os.path, "getsize", return_value=scanner.CLAMAV_MAX_BYTES + 1), \
+             patch.object(scanner.subprocess, "Popen") as start, \
+             patch.object(scanner, "_limit_yara_memory", return_value=True):
+            proc = start.return_value.__enter__.return_value
+            proc.communicate.return_value = ("", "")
+            scanner._run_yara(["yara"], "large")
+            remaining = proc.communicate.call_args.kwargs["timeout"]
+            self.assertGreater(remaining, scanner.YARA_TIMEOUT_S)
+            self.assertLessEqual(remaining, scanner.YARA_LARGE_TIMEOUT_S)
+        with patch.object(scanner.os.path, "getsize", return_value=scanner.CLAMAV_MAX_BYTES), \
+             patch.object(scanner.subprocess, "run") as run:
+            scanner._run_yara(["yara"], "small")
+            self.assertEqual(run.call_args.kwargs["timeout"], scanner.YARA_TIMEOUT_S)
+
+    def test_large_scan_cancels_only_its_own_child(self):
+        stop = threading.Event()
+        timer = threading.Timer(.15, stop.set)
+        with patch.object(scanner.os.path, "getsize", return_value=10 * 1024**3):
+            timer.start()
+            try:
+                with self.assertRaises(InterruptedError):
+                    scanner._run_yara([sys.executable, "-c", "import time; time.sleep(30)"], "sample", 5, stop)
+            finally:
+                timer.cancel()
+
+    def test_large_output_and_timeout(self):
+        with patch.object(scanner.os.path, "getsize", return_value=10 * 1024**3):
+            result = scanner._run_yara([sys.executable, "-c", "print('Rule')"], "sample", 10)
+            self.assertEqual(result.stdout.strip(), "Rule")
+            with self.assertRaises(subprocess.TimeoutExpired):
+                scanner._run_yara([sys.executable, "-c", "import time; time.sleep(30)"], "sample", .2)
+
+
 class ClamAVLimitTests(unittest.TestCase):
     def test_large_file_is_skipped_without_subprocess(self):
         with patch.object(scanner, "find_clamscan", return_value="clamscan.exe"), patch.object(
@@ -232,6 +303,45 @@ class ClamAVLimitTests(unittest.TestCase):
             result = scanner.scan_with_yara("x.bin")
         self.assertEqual(result["status"], "error")
         self.assertIn("regras", result["reason"])
+
+
+class EngineDiscoveryTests(unittest.TestCase):
+    def test_common_clamscan_is_not_another_engine(self):
+        with patch.object(scanner.shutil, "which", return_value=None), patch.object(
+            scanner.os.path, "isfile", side_effect=lambda path: path == r"C:\ClamAV\clamscan.exe"
+        ):
+            self.assertTrue(scanner.find_clamscan())
+            for name in ["yara64.exe", "clamd.exe", "clamdscan.exe"]:
+                self.assertIsNone(scanner.find_binary([name]))
+
+    def test_offline_build_prefers_updated_data(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            installed, bundled = Path(tmp) / "installed", Path(tmp) / "bundle"
+            for base in (installed, bundled):
+                (base / "clamav/db").mkdir(parents=True)
+                (base / "yara/rules").mkdir(parents=True)
+                (base / "yara/rules/full.yar").touch()
+            with patch.object(sys, "_MEIPASS", str(bundled), create=True), patch.object(
+                scanner, "get_exe_dir", return_value=str(installed)
+            ), patch.object(
+                scanner, "get_bundle_base", return_value=str(bundled)
+            ):
+                self.assertEqual(Path(scanner.get_clamav_db_path()), installed / "clamav/db")
+                self.assertEqual(Path(scanner.find_yara_rules()), installed / "yara/rules/full.yar")
+
+    def test_python_fallback_with_benign_rule(self):
+        with patch.object(scanner, "find_binary", return_value=None):
+            if scanner.find_yara() != scanner.YARA_PYTHON:
+                self.skipTest("requires yara-python")
+            with tempfile.TemporaryDirectory() as tmp:
+                rules = Path(tmp) / "test rule.yar"
+                target = Path(tmp) / "text file.txt"
+                rules.write_text("rule ThreeBytes { condition: filesize == 3 }")
+                with patch.object(scanner, "find_yara_rules", return_value=str(rules)):
+                    target.write_bytes(b"abc")
+                    self.assertEqual(scanner.scan_with_yara(str(target))["signature"], "ThreeBytes")
+                    target.write_bytes(b"abcd")
+                    self.assertEqual(scanner.scan_with_yara(str(target))["status"], "clean")
 
 
 if __name__ == "__main__":

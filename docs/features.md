@@ -4,32 +4,29 @@
 
 ## Escopo atual
 
-O horash faz triagem local de arquivos em lote no Windows:
+O horash faz triagem de arquivos em lote no Windows. Você escolhe entre o modo automático, que consulta apenas o SHA-256 no VirusTotal, e **Somente local**, que mantém também o hash na máquina. Para impedir qualquer consulta externa, marque a opção antes de adicionar os arquivos.
 
-- **Hash SHA-256 local** — `WebCrypto` abaixo de 50 MiB; `js-sha256` em streaming de 4 MiB acima disso. O arquivo não é enviado ao VT.
-- **Consulta ao VirusTotal por hash** — automática em qualquer tamanho, porque o app envia apenas o hash. Com API key usa a API oficial e mostra `X / N` + logs por engine; sem key usa Playwright no site do VT.
-- **Logs por engine** — lista todos os motivos de detecção disponíveis. Se o resumo do VT divergir dos detalhes por engine, a UI mostra um aviso em vez de esconder a diferença.
-- **Scan local** — ClamAV + YARA via `POST /scan`, com veredito explícito **Limpo**, **Infectado** ou **Parcial**. Os engines rodam em paralelo; um `clamd` local reutiliza o banco entre arquivos (a primeira chamada carrega as assinaturas). O lote de scan local usa **até 2 arquivos concorrentes**. Só entra na fila o que o VT não validou como limpo ou o que passa de 650 MiB (limite de upload do VT); os acima de 650 MiB furam a fila e rodam antes dos demais, sem esperar a consulta ao VT, e o resto roda do menor para o maior.
-- **Bandeja em lote** — arrastar/soltar, Ctrl+V, ações em lote (copiar hashes, abrir VT, API VT, scan local).
-- **UI nativa** — pywebview/WebView2, com fallback para o navegador; tabela compacta e painel de detalhes do arquivo selecionado.
-- **Instalação sem `.exe`** — `install.ps1` baixa o código de `main`, instala dependências, Python (se faltar), Chromium, ClamAV e YARA.
-- **Servidor loopback-only** — `127.0.0.1` (porta preferida 8765, com fallback efêmero), sem persistência e sem telemetria.
+- **Hash local** com WebCrypto para arquivos abaixo de 50 MiB e streaming em blocos de 4 MiB via Web Worker a partir desse tamanho.
+- **VirusTotal** via API oficial com chave ou Playwright sem chave. O painel mostra origem, data, cobertura e detalhes por motor. Falta de cobertura ou divergência de resultados impede a dispensa do scan.
+- **Scan local** com ClamAV e YARA em paralelo, até dois arquivos por vez. A fila prioriza arquivos elegíveis acima de 650 MiB. Acima de 2000 MiB, apenas um scan por vez. Pedidos manuais permanecem na fila mesmo após resposta favorável do VT.
+- **Bandeja** com seleção, arrastar e soltar, Ctrl+V, ações em lote e barra de progresso por arquivo finalizado. A tabela continua ordenada por tamanho.
+- **Janela nativa** em pywebview/WebView2 com alternativa no navegador. O servidor usa apenas loopback e o aplicativo mantém a sessão em memória.
 
-Detalhes de operação: [uso](usage.md). Catálogo HTTP: [reference/endpoints.md](reference/endpoints.md). Engines: [reference/engines.md](reference/engines.md).
+Os [critérios de dispensa](usage.md#2-virustotal-por-hash) exigem pelo menos 10 resultados válidos, cobertura mínima de 80%, relatório dos últimos 30 dias, nenhuma detecção e dados coerentes. Um arquivo acima de 650 MiB sempre passa pela análise local se tiver até 10 GiB ou se for selecionado em **Direto do disco**.
 
 ## Status atual
 
 | Item | Estado |
 |---|---|
-| Versão em `main` | `0.4.0-beta` (`src/version.py`). |
-| Última tag publicada | `v0.4.0-beta` (`f70e190`). O código de `main` está à frente dessa tag. |
-| Plataforma | Windows 10/11 x64. |
-| Distribuição | `install.ps1` via `irm`; as releases publicam apenas os scripts `.ps1`, não binários. |
-| Instaladores `.exe` | Existem no repositório, mas são artefatos de build local; não são publicados nas releases. |
-| Testes | `unittest` da stdlib; 54 testes no estado atual, com engines mockados. |
-| Maturidade | Beta; sem assinatura de código e sem canal stable/beta separado. |
+| Versão do app | [0.4.1-beta](https://github.com/seiti-kg/horash/releases/tag/v0.4.1-beta), definida em [src/version.py](../src/version.py). |
+| Plataforma | Windows 11 x64 como principal e Windows 10 x64 como legado. |
+| Instalação | Ambiente `.venv` próprio com Python 3.11+. O instalador tenta Python 3.14 via WinGet se necessário. |
+| Motores do instalador | ClamAV 1.5.5 e YARA 4.6.0 para Windows x64. |
+| Distribuição | O script da branch acompanha `main`. O workflow atual fixa o instalador de cada nova release no commit publicado. A tag anterior `v0.4.0-beta` ainda usa o modelo antigo. |
+| Instaladores `.exe` | Artefatos de build local. A prévia distribui três scripts PowerShell e o pacote de código `horash.zip`. |
+| Testes | `unittest`, Chromium com páginas locais, verificações PowerShell e teste opcional de regra YARA benigna. |
 
-Atualize esta seção ao taguear uma release.
+Consulte [uso](usage.md), [endpoints HTTP](reference/endpoints.md) e [motores](reference/engines.md) para detalhes.
 
 ## Limitações conhecidas
 
@@ -37,50 +34,39 @@ Atualize esta seção ao taguear uma release.
 
 | Item | Limite | Efeito |
 |---|---|---|
-| Consulta ao VirusTotal | Sem limite de tamanho | O app envia apenas o hash; o tamanho do arquivo não importa. |
-| ClamAV | 2000 MiB (~2,1 GB) | Acima disso o ClamAV é ignorado; o YARA ainda roda e o resultado fica **Parcial**. |
-| Upload para `/scan` | 10 GiB | Acima disso o app não envia para o scan local; restam hash + VT. |
-| Hash em memória | 50 MiB | Abaixo disso usa `WebCrypto` com o arquivo inteiro; acima, streaming de 4 MiB. |
-| Timeout do ClamAV | 600 s | Vira `error` e o resultado fica parcial. |
-| Timeout do YARA | 300 s | Vira `error` e o resultado fica parcial. |
-| Scrape do VT | ~25 s por arquivo | Pode falhar por Cloudflare, rate limit ou mudança no DOM. |
-| API pública do VT | ~4 req/min | O lote espera ~16 s entre consultas. |
-| Upload do VT (site) | 650 MiB | Não se aplica: o horash nunca envia o arquivo, só consulta por hash. |
-
-`MiB` = 1024² bytes. A UI às vezes rotula como “MB/GB”.
+| Consulta ao VirusTotal | Sem limite de tamanho do arquivo | O modo automático consulta o SHA-256. |
+| Prioridade local | Mais de 650 MiB com scan disponível | O scan entra na fila logo após o hash. |
+| ClamAV | 2000 MiB | Acima disso, o YARA ainda roda e a cobertura fica parcial. |
+| Upload para `/scan` | De 1 byte a 10 GiB | Vazios e uploads maiores recebem **N/A** local. |
+| Direto do disco | Arquivos regulares locais no Windows | Dispensa o upload e aceita mais de 10 GiB. |
+| Hash em memória | Abaixo de 50 MiB | A partir de 50 MiB, os blocos de 4 MiB são processados em sequência. |
+| Timeout do ClamAV | 600 s | Falha do motor deixa a cobertura parcial. |
+| Timeout do YARA | 300 s ou 600 s acima de 2000 MiB | Falha do motor deixa a cobertura parcial. |
+| Inatividade do upload | 60 s | O servidor encerra o recebimento com HTTP 408. |
+| Consulta ao VT | 55 s por tentativa da interface | O scraper também tem limites internos de navegação e leitura. |
+| [API pública do VT](https://docs.virustotal.com/reference/public-vs-premium-api) | 4 consultas por minuto, 500 por dia | A interface espaça inícios de consultas pela API em pelo menos 16 s. |
 
 ### Limites de cobertura
 
-- **VirusTotal por hash só encontra arquivos já vistos pelo VT.** Arquivo novo retorna 404; o horash então cai no scan local. Ele não faz upload para o VT.
-- **ClamAV + YARA não são um sandbox.** Não desempacotam, não emulam, não executam o arquivo e não detectam comportamento em tempo real.
-- **YARA é assinatura estática.** O pacote `full` cobre mais famílias e aumenta falsos positivos. Um match é suspeita, não veredito.
-- **Banco do ClamAV pode estar velho.** O `freshclam` só roda no bootstrap/instalação ou quando você executa manualmente; o app não agenda atualização.
-- **YARA sem `.yarc` fica mais lento.** O `.yarc` é usado quando existe e é mais novo que o `.yar`.
-- **Scrape sem API key é frágil.** Cloudflare, rate limit, layout do site e rede podem derrubar a consulta. Use API key para resultado confiável.
-- **Um engine só nunca dá “Limpo”.** Se ClamAV ou YARA estiver indisponível, o resultado é **Parcial**.
-- **Arquivos acima de 10 GiB não têm scan local.** O app calcula o hash e consulta o VT; se o VT não conhecer o arquivo, não há scan local. Para análise local, use uma ferramenta externa/CLI com o caminho do arquivo.
-- **Arquivos muito grandes dependem de espaço em `%TEMP%`.** O `/scan` grava uma cópia temporária do tamanho do arquivo até 10 GiB.
-- **O VirusTotal é sequencial** (rate limit/Playwright), mas o hash do próximo arquivo roda durante a consulta; só o scan local usa até 2 arquivos em paralelo. Vários arquivos grandes ainda podem levar minutos, e o progresso é por arquivo.
-- **A primeira verificação do ClamAV carrega o banco** (~10–20 s) para o `clamd`. As seguintes reutilizam o banco; um arquivo individual muito grande ainda pode dominar o tempo.
-- **Não há cancelamento de scan em andamento.** Fechar o app/aba interrompe a UI, não necessariamente o subprocesso do engine.
+- **VirusTotal** pode não ter relatório para o hash. A consulta via site também depende de Chromium, rede e formato da página. Durante um bloqueio temporário, os scans dos arquivos elegíveis podem começar enquanto a fila aguarda a nova tentativa.
+- **Um único motor não produz um resultado local Limpo.** Pelo menos uma detecção resulta em **Infectado**, inclusive se a cobertura for parcial. Uma regra YARA pode gerar falso positivo. A ausência de alertas não garante segurança.
+- **Atualização de assinaturas** exige `freshclam`. O horash mostra a data local do arquivo diário e fornece um [agendamento opcional](usage.md#agendamento-opcional-do-freshclam). Atualizar o banco e substituir o executável do ClamAV são operações diferentes.
+- **Arquivos acima de 10 GiB** exigem a opção **Direto do disco** na janela nativa. A [CLI por caminho](usage.md#arquivos-acima-de-10-gib) ainda respeita o limite do ClamAV e o timeout do YARA.
+- **O scan HTTP cria uma cópia temporária** em `%TEMP%`. O servidor reserva espaço para uploads ativos e tenta remover cada cópia ao final. Uma queda do processo pode deixar resíduos.
+- **Duração do lote** depende do tamanho dos arquivos, da fila VT e dos motores. A barra mede quantos arquivos terminaram. Um erro ou uma limitação também pode encerrar o processamento de um arquivo.
+- **Cancelamento parcial.** A ação **Limpar** descarta a fila pendente e solicita o encerramento do YARA em scans diretos acima de 2000 MiB. Outros trabalhos já iniciados podem terminar durante a limpeza.
 
 ### Limites de plataforma e sessão
 
-- **Windows 10/11 x64.** Servidor, engines e instaladores são específicos de Windows.
-- **Porta preferida 8765.** Se estiver ocupada ou reservada pelo Windows, o app usa uma porta efêmera; a UI usa URLs relativas e continua funcionando.
-- **Sem persistência.** Bandeja e API key vivem na memória e são limpas em `beforeunload`. Recarregar/fechar a página perde o estado e exige reselecionar os arquivos para o scan local.
-- **O servidor não tem autenticação.** Qualquer processo local pode chamar a porta loopback ativa. A validação de `Host`/`Origin`/`Sec-Fetch-Site` protege contra páginas web, não contra código local malicioso.
-- **O `clamd` local escuta em `127.0.0.1:33110`** enquanto o app está aberto e também não tem autenticação. `HORASH_CLAMD=0` desativa o daemon e usa `clamscan`.
-- **Temporário não é apagado com segurança.** O `finally` remove o arquivo, mas uma queda do processo pode deixá-lo em `%TEMP%`, e o conteúdo pode ser recuperável no disco.
-- **Sem assinatura de código.** O `.exe` do PyInstaller pode gerar falso positivo; prefira `install.ps1`/`horash.bat`.
-- **Sem atualização automática do app.** Rodar o instalador de novo baixa o `main`; não há canal stable/beta separado.
+- O servidor prefere `127.0.0.1:8765` e pode escolher uma porta efêmera. Ele verifica origem das requisições e não autentica processos locais.
+- O daemon ClamAV usa por padrão `127.0.0.1:33110`. Defina `HORASH_CLAMD=0` para usar `clamscan`.
+- Recarregar ou fechar a página descarta bandeja e chave da API. Ativar o modo local durante o lote não desfaz requisições já enviadas.
+- O launcher sai automaticamente com o aplicativo. Um console criado pelo atalho fecha após a limpeza. Um terminal pré-existente permanece aberto. Na alternativa via navegador, **Ctrl+C** encerra o servidor.
+- A versão Windows 10 é legada. O Playwright pode exigir uma plataforma mais recente. O app não se atualiza automaticamente e os executáveis de build local não têm assinatura de código.
 
-### Lacunas técnicas conhecidas
+### Cobertura e limitações de teste
 
-- **Fallback `yara-python` não é detectado pelo scanner.** Se nenhum binário oficial do YARA baixar, o instalador grava `yara64.bat`, mas `find_yara()` procura `yara64.exe`, `yara.exe` ou `yara`; o engine pode aparecer indisponível.
-- **Parsing do scrape não tem teste do DOM/Playwright.** A suíte cobre a reconciliação de `stats`/`results` e a validação de hash, mas não a extração real da página do VT.
-- **Sem testes automatizados de UI/navegador.**
-- **Sem lint configurado.** O CI roda `compileall` + `unittest`; veja [desenvolvimento](development.md#lint).
+A suíte inclui regressões de UI e do scraper em Chromium com páginas locais. As páginas públicas do VT podem mudar independentemente das fixtures. O CI também executa Ruff e valida a sintaxe JavaScript. Consulte [desenvolvimento](development.md#lint).
 
 ## O que o horash não faz
 
@@ -93,11 +79,10 @@ Atualize esta seção ao taguear uma release.
 
 ## Roadmap e pendências
 
-Não há roadmap público versionado. As pendências técnicas registradas são:
+Os critérios de aceitação e o estado da distribuição estão no [roteiro de validação](validacao-0.4.1-beta.md).
 
-- criar a tag/release `v0.4.0-beta` (o código já está em `0.4.0-beta`);
-- corrigir a detecção do fallback `yara-python` no `find_yara()`;
-- adicionar testes do parser do `vt_scrape` e da UI;
-- decidir sobre assinatura de código dos binários locais.
+- Repetir testes de instalação limpa e de atualização em ambientes Windows independentes.
+- Medir tempo e memória em lotes representativos no WebView2.
+- Definir identidade e certificado para assinar os executáveis locais.
 
 Essas pendências não são compromisso de prazo. Limitações de operação e escopo estão acima; comportamento atual está em [uso](usage.md).

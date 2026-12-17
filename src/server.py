@@ -47,6 +47,30 @@ HOST = "127.0.0.1"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024
 TEMP_MARGIN_BYTES = 64 * 1024 * 1024
 SCAN_SLOTS = threading.BoundedSemaphore(3)
+UPLOAD_LOCK = threading.Lock()
+UPLOAD_PENDING = 0
+UPLOAD_TIMEOUT = 60
+
+
+def reserve_upload(size):
+    """Reserve only bytes not yet written, to avoid counting disk usage twice."""
+    global UPLOAD_PENDING
+    with UPLOAD_LOCK:
+        try:
+            free = shutil.disk_usage(tempfile.gettempdir()).free
+        except OSError:
+            free = None
+        if free is not None and free < UPLOAD_PENDING + size + TEMP_MARGIN_BYTES:
+            return False
+        UPLOAD_PENDING += size
+        return True
+
+
+def release_upload(size):
+    global UPLOAD_PENDING
+    with UPLOAD_LOCK:
+        UPLOAD_PENDING -= size
+
 ALLOWED_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -127,10 +151,16 @@ except Exception:
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    timeout = UPLOAD_TIMEOUT
+
     server_version = "horash/" + VERSION
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=DIRECTORY, **kwargs)
+
+    def log_message(self, fmt, *args):
+        if sys.stderr is not None:
+            super().log_message(fmt, *args)
 
     # -- defesas de origem ------------------------------------------------
     def _request_allowed(self):
@@ -148,11 +178,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _send_json(self, status, payload):
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except ConnectionError:
+            # O navegador pode fechar antes de receber a resposta.
+            self.close_connection = True
 
     def _forbidden(self):
         self._send_json(403, {"error": "origem nao permitida"})
@@ -239,37 +273,37 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if content_length > MAX_UPLOAD_BYTES:
             self._send_json(413, {"error": "arquivo acima de 10GB"})
             return
-        try:
-            free = shutil.disk_usage(tempfile.gettempdir()).free
-        except OSError:
-            free = None
-        if free is not None and free < content_length + TEMP_MARGIN_BYTES:
-            self._send_json(507, {"error": "espaco insuficiente em %TEMP% para o scan"})
-            return
         if not SCAN_SLOTS.acquire(blocking=False):
             self._send_json(503, {"error": "muitos scans simultaneos; tente novamente"})
             return
 
         tmp = None
+        remaining = 0
         t0 = time.time()
         try:
-            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".bin")
+            if not reserve_upload(content_length):
+                self._send_json(507, {"error": "espaco insuficiente em %TEMP% para o scan"})
+                return
             remaining = content_length
-            while remaining > 0:
-                chunk_size = min(4 * 1024 * 1024, remaining)
-                data = self.rfile.read(chunk_size)
-                if not data:
-                    break
-                tmp.write(data)
-                remaining -= len(data)
+            with tempfile.NamedTemporaryFile(delete=False, suffix=".bin", buffering=0) as tmp:
+                while remaining:
+                    try:
+                        data = self.rfile.read(min(4 * 1024 * 1024, remaining))
+                    except TimeoutError:
+                        self._send_json(408, {"error": "upload inativo"})
+                        return
+                    if not data:
+                        break
+                    if tmp.write(data) != len(data):
+                        raise OSError("escrita incompleta no temporario")
+                    release_upload(len(data))
+                    remaining -= len(data)
 
-            if remaining > 0:
-                tmp.close()
+            if remaining:
                 print(f"[scan] upload incompleto: faltaram {remaining} bytes de {filename}")
                 self._send_json(400, {"error": "upload incompleto", "missing_bytes": remaining})
                 return
 
-            tmp.close()
             upload_time = time.time() - t0
             print(f"[scan] recebido {filename} ({content_length} bytes) em {upload_time:.2f}s -> {tmp.name}")
 
@@ -282,21 +316,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             result["upload_time_ms"] = int(upload_time * 1000)
             result["scan_time_ms"] = int(scan_time * 1000)
             result["total_time_ms"] = int((time.time() - t0) * 1000)
-            print(
-                f"[scan] {filename} -> {'INFECTADO' if result.get('infected') else 'LIMPO'}"
-                f"{'' if result.get('complete') else ' (parcial)'} em {scan_time:.2f}s"
-            )
+            verdict = "INFECTADO" if result.get("infected") else "LIMPO" if result.get("complete") else "PARCIAL"
+            print(f"[scan] {filename} -> {verdict} em {scan_time:.2f}s")
             self._send_json(200, result)
+        except ConnectionError:
+            return
         except Exception as e:
             print(f"[scan] erro: {e}")
             self._send_json(500, {"error": str(e)})
         finally:
-            if tmp and os.path.exists(tmp.name):
+            if remaining:
+                release_upload(remaining)
+            if tmp:
                 try:
                     os.unlink(tmp.name)
                     print(f"[scan] temp deletado {tmp.name}")
-                except Exception:
-                    pass
+                except OSError as exc:
+                    print(f"[scan] erro ao excluir temporario: {exc}")
             SCAN_SLOTS.release()
 
     def end_headers(self):
@@ -324,7 +360,7 @@ class ThreadedTCPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
     # mesma porta e as requests acabam indo para o servidor antigo. Preferimos
     # falhar e cair na porta efemera.
     allow_reuse_address = False
-    daemon_threads = True
+    daemon_threads = False  # server_close aguarda os finally dos uploads
 
 
 def create_server(host=None, port=None):

@@ -4,11 +4,19 @@
 
 $ErrorActionPreference = "Stop"
 $repo = "seiti-kg/horash"
-$branch = "main"
+$revision = "main"
+$releaseTag = ""
+$archiveSha256 = ""
 $installDir = "$env:LOCALAPPDATA\horash"
-$zipUrl = "https://github.com/$repo/archive/refs/heads/$branch.zip"
-$tmpZip = Join-Path $env:TEMP "horash.zip"
-$tmpExtract = Join-Path $env:TEMP "horash-extract"
+if ($revision -eq "main") {
+    $zipUrl = "https://github.com/$repo/archive/$revision.zip"
+} else {
+    $zipUrl = "https://github.com/$repo/releases/download/$releaseTag/horash.zip"
+    Write-Host "[*] release $releaseTag, commit $revision"
+}
+$runId = [guid]::NewGuid().ToString("N")
+$tmpZip = Join-Path $env:TEMP "horash-$runId.zip"
+$tmpExtract = Join-Path $env:TEMP "horash-extract-$runId"
 
 Write-Host "[*] horash - instalador" -ForegroundColor Cyan
 Write-Host "[*] destino: $installDir"
@@ -17,7 +25,7 @@ Write-Host "[*] destino: $installDir"
 function Test-RealPython($cmd) {
     try {
         $out = & $cmd --version 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0 -and $out -match "Python 3\.") { return $out.Trim() }
+        if ($LASTEXITCODE -eq 0 -and $out -match "Python 3\.(\d+)" -and [int]$Matches[1] -ge 11) { return $out.Trim() }
         return $null
     } catch { return $null }
 }
@@ -39,7 +47,7 @@ if (-not $python) {
     try {
         if (Get-Command winget -ErrorAction SilentlyContinue) {
             Write-Host "[*] tentando winget..."
-            winget install --id Python.Python.3.11 -e --silent --accept-package-agreements --accept-source-agreements --source winget
+            winget install --id Python.Python.3.14 -e --silent --accept-package-agreements --accept-source-agreements --source winget
             Start-Sleep -Seconds 5
             # atualiza PATH da sessao
             $env:PATH = [Environment]::GetEnvironmentVariable("PATH","Machine") + ";" + [Environment]::GetEnvironmentVariable("PATH","User")
@@ -47,114 +55,142 @@ if (-not $python) {
             if ($v) { $python = "python"; $installed = $true; Write-Host "[*] python instalado via winget: $v" -ForegroundColor Green }
         }
     } catch { Write-Host "[!] winget falhou: $($_.Exception.Message)" -ForegroundColor Yellow }
-    # fallback: baixa instalador oficial python.org silencioso
-    if (-not $installed) {
-        try {
-            Write-Host "[*] baixando python 3.11 do python.org..."
-            $pyUrl = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe"
-            $pyInst = Join-Path $env:TEMP "python-installer.exe"
-            Invoke-WebRequest -Uri $pyUrl -OutFile $pyInst -UseBasicParsing -TimeoutSec 120
-            Write-Host "[*] instalando python silencioso (pode pedir permissao)..."
-            Start-Process $pyInst -ArgumentList "/quiet InstallAllUsers=0 PrependPath=1 Include_test=0" -Wait
-            Start-Sleep -Seconds 5
-            $env:PATH = [Environment]::GetEnvironmentVariable("PATH","Machine") + ";" + [Environment]::GetEnvironmentVariable("PATH","User")
-            $v = Test-RealPython "python"
-            if (-not $v) { $v = Test-RealPython "py" }
-            if ($v) { $python = if (Test-RealPython "python") { "python" } else { "py" }; $installed = $true; Write-Host "[*] python instalado: $v" -ForegroundColor Green }
-            Remove-Item $pyInst -Force -ErrorAction SilentlyContinue
-        } catch {
-            Write-Host "[!] falha instalador python.org: $($_.Exception.Message)" -ForegroundColor Red
-        }
-    }
     if (-not $installed) {
         Write-Host "[!] nao foi possivel instalar python automaticamente" -ForegroundColor Red
         Write-Host "    instale manualmente e rode novamente:" -ForegroundColor Yellow
         Write-Host "    https://apps.microsoft.com/detail/9NRWMJP3717K  (1 clique, recomendado)" -ForegroundColor Yellow
         Write-Host "    ou https://www.python.org/downloads/" -ForegroundColor Yellow
-        Write-Host "    depois: irm https://raw.githubusercontent.com/$repo/$branch/tools/install.ps1 | iex"
-        exit 1
+        if ($revision -eq "main") {
+            Write-Host "    depois: irm https://raw.githubusercontent.com/$repo/$revision/tools/install.ps1 | iex"
+        } else {
+            Write-Host "    depois execute novamente o instalador da release $releaseTag"
+        }
+        throw "Python 3.11+ necessario"
     }
 }
 
-# 2. baixa zip do repo
+# 2. Somente o canal main usa o archive mutavel do GitHub.
+function Expand-HorashArchive($Archive, $Destination, $Revision, $ExpectedSha256) {
+    if ($Revision -ne "main") {
+        if ($Revision -notmatch '^[0-9a-f]{40}$' -or $ExpectedSha256 -notmatch '^[0-9a-f]{64}$' -or
+            (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $ExpectedSha256) {
+            throw "SHA-256 ou commit invalido para horash.zip. Instalacao cancelada antes da extracao."
+        }
+    }
+    Expand-Archive -LiteralPath $Archive -DestinationPath $Destination
+    $folders = @(Get-ChildItem -LiteralPath $Destination -Directory)
+    if ($folders.Count -ne 1 -or ($Revision -ne "main" -and $folders[0].Name -ne "horash-$Revision")) {
+        throw "Pasta raiz do pacote inesperada"
+    }
+    return $folders[0]
+}
+
 Write-Host "[*] baixando $zipUrl ..."
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 try {
-    if (Test-Path $tmpZip) { Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $tmpExtract) { Remove-Item -Recurse -Force $tmpExtract -ErrorAction SilentlyContinue }
+    if ((Test-Path -LiteralPath $tmpZip) -or (Test-Path -LiteralPath $tmpExtract)) { throw "Pasta temporaria ocupada" }
     Invoke-WebRequest -Uri $zipUrl -OutFile $tmpZip -UseBasicParsing -TimeoutSec 60
     if (-not (Test-Path $tmpZip) -or ((Get-Item $tmpZip).Length -lt 10000)) { throw "zip vazio" }
     Write-Host "[*] baixado $([math]::Round((Get-Item $tmpZip).Length/1KB,1)) KB"
-    Expand-Archive -LiteralPath $tmpZip -DestinationPath $tmpExtract -Force
-    $src = Get-ChildItem $tmpExtract -Directory | Select-Object -First 1
-    if (-not $src) { throw "falha ao extrair" }
+    $src = Expand-HorashArchive $tmpZip $tmpExtract $revision $archiveSha256
     Write-Host "[*] extraido para $($src.FullName)"
 } catch {
     Write-Host "[!] falha ao baixar: $($_.Exception.Message)" -ForegroundColor Red
-    exit 1
+    throw
 }
 
-# 3. instala/atualiza
-if (Test-Path $installDir) {
-    Write-Host "[*] atualizando instalacao existente..."
-}
-New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-# copia tudo exceto .git, clamav, yara (preserva se ja tem).
-# Diretorios de codigo sao substituidos inteiros: Copy-Item -Recurse em um
-# destino existente cria web\web, src\src, tools\tools etc. em updates.
-$exclude = @(".git", "clamav", "yara", "build", "dist", "__pycache__")
-Get-ChildItem $src.FullName -Force | Where-Object { $_.Name -notin $exclude } | ForEach-Object {
-    $dest = Join-Path $installDir $_.Name
-    if ($_.PSIsContainer) {
-        if (Test-Path $dest) { Remove-Item $dest -Recurse -Force }
-        Copy-Item $_.FullName $dest -Recurse -Force
-    } else {
-        Copy-Item $_.FullName $dest -Force
-    }
-}
-Write-Host "[*] copiado para $installDir"
-
-# 4. dependencias python
-Write-Host "[*] instalando dependencias python..."
-try {
-    & $python -m pip install -q --upgrade pip 2>&1 | Out-Null
-    & $python -m pip install -q -r (Join-Path $installDir "requirements.txt") 2>&1 | Out-Null
+function Install-HorashDependencies($python, $installDir) {
+    Write-Host "[*] instalando dependencias python..."
+    & $python -m pip install -q -r (Join-Path $installDir "requirements.txt") | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "pip install falhou ($LASTEXITCODE)" }
     Write-Host "[*] dependencias ok" -ForegroundColor Green
-    # playwright precisa baixar browsers (~150mb)
-    Write-Host "[*] instalando browsers playwright..."
     try {
-        & $python -m playwright install --with-deps chromium 2>&1 | Out-String | Write-Host
+        Write-Host "[*] instalando browsers playwright..."
+        & $python -m playwright install chromium | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Chromium indisponivel ($LASTEXITCODE)" }
         Write-Host "[*] playwright ok" -ForegroundColor Green
+        return $true
     } catch {
-        Write-Host "[!] playwright install falhou (vt scrape sem browser): $($_.Exception.Message)" -ForegroundColor Yellow
+        Write-Warning "playwright install falhou (vt scrape sem browser): $_"
+        return $false
     }
-} catch {
-    Write-Host "[!] falha pip: $($_.Exception.Message)" -ForegroundColor Yellow
 }
 
-# 5. baixa protecoes (clamav/yara) se nao tem
-$needBootstrap = $false
-if (-not (Test-Path (Join-Path $installDir "yara\yara64.exe"))) { $needBootstrap = $true }
-$hasYaraRules = (Test-Path (Join-Path $installDir "yara\rules\full.yar")) -or
-                (Test-Path (Join-Path $installDir "yara\rules\extended.yar")) -or
-                (Test-Path (Join-Path $installDir "yara\rules\core.yar"))
-if (-not $hasYaraRules) { $needBootstrap = $true }
-if (-not (Test-Path (Join-Path $installDir "clamav\clamscan.exe"))) { $needBootstrap = $true }
-if ($needBootstrap) {
-    Write-Host "[*] baixando protecoes (clamav ~225mb download + yara full ~20mb, 5-10 min)..." -ForegroundColor Yellow
-    try {
-        $bootstrap = Join-Path $installDir "tools\bootstrap.ps1"
-        if (Test-Path $bootstrap) {
-            powershell -ExecutionPolicy Bypass -File $bootstrap
-        } else {
-            Write-Host "[!] bootstrap.ps1 nao encontrado, pule" -ForegroundColor Yellow
-        }
-    } catch {
-        Write-Host "[!] falha bootstrap: $($_.Exception.Message)" -ForegroundColor Yellow
+# Prepara o aplicativo e preserva a versao anterior ate o teste de importacao.
+function Install-HorashApp($source, $target, $basePython) {
+    $source = (Resolve-Path -LiteralPath $source).Path
+    New-Item -ItemType Directory -Path $target -Force | Out-Null
+    $target = (Resolve-Path -LiteralPath $target).Path
+    if ($target -eq $source) { throw "Origem igual ao destino" }
+    $managed = @("src", "web", "tools", "docs", "requirements", "requirements.txt",
+                 "horash.bat", "README.md", "CHANGELOG.md", "LICENSE")
+    foreach ($name in $managed) {
+        if (-not (Test-Path -LiteralPath (Join-Path $source $name))) { throw "Fonte incompleta: $name" }
     }
-} else {
-    Write-Host "[*] protecoes ja existem, pulando" -ForegroundColor Green
+    $lock = [IO.FileStream]::new((Join-Path $target ".install.lock"),
+        [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None,
+        4096, [IO.FileOptions]::DeleteOnClose)
+    $stage = Join-Path $target (".update-" + [guid]::NewGuid().ToString("N"))
+    $previous = Join-Path $stage "previous"
+    $newFiles = Join-Path $stage "new"
+    $installed = @()
+    $committed = $false
+    try {
+        New-Item -ItemType Directory -Path $newFiles, $previous -Force | Out-Null
+        foreach ($name in $managed) {
+            Copy-Item -LiteralPath (Join-Path $source $name) -Destination $newFiles -Recurse -Exclude "__pycache__"
+        }
+        # Criar o venv no caminho definitivo. Os scripts de entrada gravam esse caminho.
+        $venv = Join-Path $target ".venv"
+        if (Test-Path -LiteralPath $venv) {
+            if (-not (Test-Path -LiteralPath "$venv\pyvenv.cfg")) { throw "Pasta .venv desconhecida" }
+            Move-Item -LiteralPath $venv -Destination $previous
+        }
+        $installed += ".venv"
+        & $basePython -m venv $venv
+        if ($LASTEXITCODE) { throw "Erro ao criar ambiente Python" }
+        $runtime = Join-Path $venv "Scripts\python.exe"
+        $browserOk = Install-HorashDependencies $runtime $newFiles
+        & $runtime -I -c "import sys,webview; sys.path.insert(0,sys.argv[1]); import scanner,server,vt_scrape" "$newFiles\src" | Out-Host
+        if ($LASTEXITCODE) { throw "Falha ao validar dependencias" }
+        foreach ($name in $managed) {
+            $path = Join-Path $target $name
+            if (Test-Path -LiteralPath $path) { Move-Item -LiteralPath $path -Destination $previous }
+            Move-Item -LiteralPath (Join-Path $newFiles $name) -Destination $target
+            $installed += $name
+        }
+        $committed = $true
+        return $browserOk
+    } catch {
+        $failure = $_
+        foreach ($name in $installed) {
+            $path = Join-Path $target $name
+            if (Test-Path -LiteralPath $path) { Move-Item -LiteralPath $path -Destination $newFiles }
+        }
+        if (Test-Path -LiteralPath $previous) {
+            Get-ChildItem -LiteralPath $previous -Force | ForEach-Object {
+                Move-Item -LiteralPath $_.FullName -Destination $target
+            }
+        }
+        throw $failure
+    } finally {
+        $lock.Dispose()
+        if (-not $committed -and (Test-Path -LiteralPath $previous) -and
+            (Get-ChildItem -LiteralPath $previous -Force)) {
+            Write-Warning "Recuperacao incompleta. Dados originais em $previous"
+        } elseif ((Test-Path -LiteralPath $stage) -and
+                  (Resolve-Path -LiteralPath $stage).Path -eq $stage -and
+                  (Split-Path -Parent $stage) -eq $target) {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction Continue
+        }
+    }
 }
+
+$incomplete = -not (Install-HorashApp $src.FullName $installDir $python)
+$python = Join-Path $installDir ".venv\Scripts\python.exe"
+$bootstrap = Join-Path $installDir "tools\bootstrap.ps1"
+powershell -NoProfile -ExecutionPolicy Bypass -File $bootstrap -only-missing
+if ($LASTEXITCODE -ne 0) { $incomplete = $true }
 
 # 6. cria atalho na area de trabalho e menu iniciar
 $desktop = [Environment]::GetFolderPath("Desktop")
@@ -193,11 +229,24 @@ try {
 } catch {}
 
 # limpeza
-Remove-Item $tmpZip -Force -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force $tmpExtract -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $tmpZip -Force -ErrorAction SilentlyContinue
+if ((Resolve-Path -LiteralPath $tmpExtract).Path -eq (Join-Path $env:TEMP "horash-extract-$runId")) {
+    Remove-Item -LiteralPath $tmpExtract -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host ""
-Write-Host "[*] instalado com sucesso em $installDir" -ForegroundColor Cyan
+Push-Location $installDir
+try {
+    & $python -c "import sys; sys.path.insert(0, 'src'); import scanner; h = scanner.check_scanners(); sys.exit(0 if h['clamav_available'] and h['clamav_daily_mtime'] and h['yara_available'] and h['yara_rules_available'] else 1)"
+    if ($LASTEXITCODE -ne 0) { $incomplete = $true }
+} finally {
+    Pop-Location
+}
+if ($incomplete) {
+    Write-Warning "Instalacao parcial em $installDir. Verifique Chromium, ClamAV e YARA."
+} else {
+    Write-Host "[*] instalado com sucesso em $installDir" -ForegroundColor Cyan
+}
 Write-Host "[*] para iniciar: horash (no terminal) ou duplo clique no atalho" -ForegroundColor Cyan
 Write-Host "[*] para desinstalar: powershell -ExecutionPolicy Bypass -File $installDir\tools\uninstall.ps1" -ForegroundColor Gray
 

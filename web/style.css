@@ -99,6 +99,8 @@ body::after{
 }
 @keyframes blink{50%{opacity:0}}
 .drop-zone .subtitle{font-size:11px;color:var(--muted)}
+.pick-actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+#nativePick{background:var(--surface);color:var(--text);border-color:var(--border-2)}
 .btn-pick{
   font-family:inherit;font-size:11px;letter-spacing:1px;text-transform:uppercase;font-weight:600;
   background:var(--text);color:var(--bg);border:1px solid var(--text);border-radius:4px;
@@ -106,6 +108,15 @@ body::after{
 }
 .btn-pick:hover{opacity:.85}
 .btn-pick:active{transform:translateY(1px)}
+
+/* Modo e progresso do lote */
+.scan-mode{display:flex;flex-wrap:wrap;align-items:center;gap:6px 18px;margin-bottom:12px}
+.scan-mode label{display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer}
+.scan-mode input{color-scheme:dark;width:15px;height:15px;accent-color:var(--green)}
+.batch-progress{width:100%;height:4px;margin-top:10px;border:0;accent-color:var(--green)}
+.batch-progress::-webkit-progress-bar{background:var(--surface-2);border-radius:3px}
+.batch-progress::-webkit-progress-value{background:var(--green);border-radius:3px}
+.status-dot.warn{background:var(--yellow)}
 
 /* Toolbar */
 .toolbar{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:16px 0 0;flex-wrap:wrap}
@@ -188,6 +199,7 @@ code.hash{
 .workspace th:nth-child(4){width:16%}
 .workspace th:nth-child(5){width:26px}
 .workspace td{vertical-align:middle;padding:9px 12px}
+.workspace td .vt-badge{white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:3px 5px;letter-spacing:0}
 .workspace tbody tr{cursor:pointer}
 .workspace tbody tr.selected{background:var(--surface-2);box-shadow:inset 2px 0 0 var(--accent)}
 .workspace .file-name{font-size:12px}
@@ -201,10 +213,10 @@ code.hash{
 .workspace tbody tr.selected .row-chev{color:var(--text)}
 .inspector{border:1px solid var(--border);border-radius:4px;background:var(--surface);padding:16px;max-height:560px;overflow:auto;min-width:0}
 .inspector .empty-state{padding:28px 8px}
-.detail-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;padding-bottom:12px;border-bottom:1px solid var(--border)}
+.detail-head{display:flex;flex-direction:column;justify-content:space-between;gap:10px;align-items:flex-start;padding-bottom:12px;border-bottom:1px solid var(--border)}
 .detail-head h2{font-size:13px;line-height:1.45;word-break:break-all;margin-top:3px}
 .detail-meta{font-size:10px;color:var(--muted);margin-top:4px}
-.detail-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end}
+.detail-actions{display:flex;gap:5px;flex-wrap:wrap}
 .detail-hash{display:block;font-family:inherit;font-size:10px;line-height:1.6;color:var(--text-2);word-break:break-all;margin-top:10px;padding:8px 9px;background:var(--bg);border:1px solid var(--border);border-radius:3px}
 .detail-card{border:1px solid var(--border);border-radius:4px;background:var(--bg);padding:12px;margin-top:12px}
 .detail-card-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
@@ -255,7 +267,7 @@ footer{
   padding-bottom:10px;margin-bottom:12px;border-bottom:1px solid var(--border);
 }
 .config-card label{display:block;font-size:11px;color:var(--muted);margin-bottom:6px}
-.config-card input{
+.config-card input,.config-card select{
   width:100%;font-family:inherit;font-size:12px;background:var(--surface-2);color:var(--text);
   border:1px solid var(--border-2);border-radius:4px;padding:9px 11px;outline:none;
   transition:border-color .15s var(--ease);

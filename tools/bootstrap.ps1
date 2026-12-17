@@ -1,102 +1,65 @@
-# bootstrap.ps1 - baixa clamav + yara sem git, sem manual
-# uso: powershell -ExecutionPolicy Bypass -File tools/bootstrap.ps1
-# chamado pelo horash_setup.exe leve ou manual via Releases
+# Mantem os motores da instalacao correspondente a esta pasta tools.
+$ErrorActionPreference = "Stop"
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$doClamav = $args -notcontains "-no-clamav"
+$doYara = $args -notcontains "-no-yara"
+$onlyMissing = $args -contains "-only-missing"
 
-$ErrorActionPreference = "Continue"
-$toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$projectRoot = Split-Path -Parent $toolsDir
-# se rodar de {app} instalado, projectRoot = {app}
-if (-not (Test-Path (Join-Path $projectRoot "src\main.py"))) {
-    # tenta achar horash instalado
-    $candidates = @(
-        "$env:LOCALAPPDATA\horash",
-        "$env:PROGRAMFILES\horash",
-        "${env:ProgramFiles(x86)}\horash",
-        (Join-Path $projectRoot "..")
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path (Join-Path $c "horash.exe")) { $projectRoot = $c; break }
-    }
-}
-Write-Host "[*] horash bootstrap - destino: $projectRoot" -ForegroundColor Cyan
-
-$doClamav = $true
-$doYara = $true
-# args: -no-clamav, -no-yara
-foreach ($a in $args) {
-    if ($a -eq "-no-clamav") { $doClamav = $false }
-    if ($a -eq "-no-yara") { $doYara = $false }
-}
-
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-
-function Download-WithProgress($url, $dest) {
-    Write-Host "[*] baixando $url"
+function Test-HorashEngineVersion($Path, [version]$Minimum) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     try {
-        # tenta com progresso via BitsTransfer se disponivel, fallback Invoke-WebRequest
-        try {
-            Import-Module BitsTransfer -ErrorAction SilentlyContinue
-            Start-BitsTransfer -Source $url -Destination $dest -ErrorAction Stop
-            return $true
-        } catch {}
-        Invoke-WebRequest -Uri $url -OutFile $dest -UseBasicParsing -TimeoutSec 120
-        return (Test-Path $dest) -and ((Get-Item $dest).Length -gt 1000)
-    } catch {
-        Write-Host "[!] falha: $($_.Exception.Message)" -ForegroundColor Red
-        return $false
-    }
+        $text = & $Path --version | Out-String
+        if ($LASTEXITCODE -ne 0 -or $text -notmatch '^(?:ClamAV )?(\d+\.\d+\.\d+)(?:/|\s|$)') {
+            return $false
+        }
+        return ([version]$Matches[1] -ge $Minimum)
+    } catch { return $false }
 }
 
-if ($doClamav) {
-    $clamavDir = Join-Path $projectRoot "clamav"
-    $dbDir = Join-Path $clamavDir "db"
-    if ((Test-Path (Join-Path $clamavDir "clamscan.exe")) -and (Test-Path $dbDir) -and ((Get-ChildItem $dbDir -Filter "*.cvd" -ErrorAction SilentlyContinue | Measure-Object).Count -ge 2)) {
-        Write-Host "[*] clamav ja instalado em $clamavDir, pulando download" -ForegroundColor Green
-        Write-Host "[*] atualizando assinaturas (freshclam)..."
-        try { & (Join-Path $clamavDir "freshclam.exe") --datadir="$dbDir" --quiet } catch { Write-Host "[!] freshclam falhou, tudo bem - assinaturas locais ok" }
-    } else {
-        Write-Host "`n[1/2] clamav..." -ForegroundColor Yellow
-        & (Join-Path $toolsDir "install_clamav.ps1")
-        if ($LASTEXITCODE -ne 0) { Write-Host "[!] clamav falhou mas continua" -ForegroundColor Red }
+function Test-HorashDb($Dir) {
+    foreach ($name in @("main", "daily")) {
+        if (-not ((Test-Path -LiteralPath "$Dir\$name.cvd") -or (Test-Path -LiteralPath "$Dir\$name.cld"))) {
+            return $false
+        }
     }
-} else {
-    Write-Host "[*] clamav pulado (-no-clamav)"
+    return $true
+}
+
+$failed = $false
+if ($doClamav) {
+    try {
+        $clamavDir = Join-Path $projectRoot "clamav"
+        $dbDir = Join-Path $clamavDir "db"
+        if (-not (Test-HorashEngineVersion "$clamavDir\clamscan.exe" "1.5.5") -or
+            -not (Test-Path -LiteralPath "$clamavDir\freshclam.exe")) {
+            & "$PSScriptRoot\install_clamav.ps1"
+        } elseif (-not $onlyMissing -or -not (Test-HorashDb $dbDir)) {
+            & "$clamavDir\freshclam.exe" --datadir="$dbDir" --quiet
+            if ($LASTEXITCODE -ne 0 -or -not (Test-HorashDb $dbDir)) {
+                throw "Verifique o banco e execute freshclam novamente."
+            }
+        }
+    } catch {
+        Write-Warning "ClamAV: $_"
+        $failed = $true
+    }
 }
 
 if ($doYara) {
-    $yaraDir = Join-Path $projectRoot "yara"
-    $ruleCandidates = @(
-        (Join-Path $yaraDir "rules\full.yar"),
-        (Join-Path $yaraDir "rules\extended.yar"),
-        (Join-Path $yaraDir "rules\core.yar"),
-        (Join-Path $yaraDir "rules.yar")
-    )
-    $hasRules = $false
-    foreach ($candidate in $ruleCandidates) {
-        if ((Test-Path $candidate) -and ((Get-Item $candidate -ErrorAction SilentlyContinue).Length -gt 5000)) {
-            $hasRules = $true
-            break
+    try {
+        $yaraDir = Join-Path $projectRoot "yara"
+        $package = @("full", "extended", "core") | Where-Object {
+            Test-Path -LiteralPath "$yaraDir\rules\$_.yar" -PathType Leaf
+        } | Select-Object -First 1
+        if (-not $package) {
+            & "$PSScriptRoot\install_yara.ps1"
+        } elseif (-not (Test-HorashEngineVersion "$yaraDir\yara64.exe" "4.6.0")) {
+            & "$PSScriptRoot\install_yara.ps1" -Package $package -KeepRules
         }
+    } catch {
+        Write-Warning "YARA: $_"
+        $failed = $true
     }
-    if ($hasRules -and (Test-Path (Join-Path $yaraDir "yara64.exe"))) {
-        Write-Host "[*] yara ja instalado em $yaraDir, pulando" -ForegroundColor Green
-    } else {
-        Write-Host "`n[2/2] yara..." -ForegroundColor Yellow
-        & (Join-Path $toolsDir "install_yara.ps1")
-        if ($LASTEXITCODE -ne 0) { Write-Host "[!] yara falhou mas continua" -ForegroundColor Red }
-    }
-} else {
-    Write-Host "[*] yara pulado (-no-yara)"
 }
-
-Write-Host "`n[*] verificando..." -ForegroundColor Cyan
-try {
-    $py = "python"
-    if (Get-Command "python" -ErrorAction SilentlyContinue) { $py = "python" } elseif (Get-Command "py" -ErrorAction SilentlyContinue) { $py = "py" }
-    & $py (Join-Path $projectRoot "src\scanner.py") 2>&1 | Write-Host
-} catch {}
-Get-ChildItem $projectRoot -Directory | Where-Object { $_.Name -in @("clamav","yara") } | ForEach-Object {
-    $s = (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB
-    Write-Host ("[*] {0}: {1:N1} MB" -f $_.Name, $s)
-}
-Write-Host "`n[*] pronto! rode horash.exe ou horash.bat" -ForegroundColor Green
+if ($failed) { throw "Bootstrap incompleto. Verifique os avisos acima." }
+Write-Host "[*] Verificacao de motores concluida em $projectRoot" -ForegroundColor Green

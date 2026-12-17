@@ -6,12 +6,14 @@ O scan local combina dois engines independentes. O veredito só é **Limpo** qua
 
 ## ClamAV
 
-- Versão fixada: **1.5.4**.
+- Versão fixada: **1.5.5**.
 - Download: release oficial `Cisco-Talos/clamav` (fallback `clamav.net`).
-- SHA-256 fixado no instalador: `0d9e0228b2674137ea1a2853566c98a0278ad52ab2582c3d6dbd75373848c395`.
+- SHA-256 fixado no instalador: `90169f5e551010bfbd0208b50d9b2fa8988ef396cccbd46b0cc8cae03e22a4a4`.
 - O checksum é validado antes de tocar na instalação existente.
 - Destino: `%LOCALAPPDATA%\horash\clamav` (ou `clamav/` no checkout de dev).
-- Banco: `clamav/db` (`main.cvd`/`daily.cvd`).
+- Banco: `clamav/db` (`main` e `daily` em formato `.cvd` ou `.cld`).
+
+O scanner aceita 1.5.5 ou superior e a linha LTS 1.4 a partir de 1.4.7. Uma versão desconhecida ou anterior ao mínimo impede a análise com ClamAV e deixa a cobertura parcial. Consulte as [correções do fornecedor](https://github.com/Cisco-Talos/clamav/releases/tag/clamav-1.5.5). O bootstrap verifica o executável e atualiza a instalação gerenciada para pelo menos 1.5.5, preservando banco e configurações existentes.
 
 ### clamd (caminho rápido)
 
@@ -21,11 +23,13 @@ O horash mantém um `clamd` local para não recarregar o banco em cada arquivo:
 - `clamdscan` reutiliza o banco em memória nas verificações seguintes;
 - a primeira chamada paga a carga do banco (~10–20 s); as próximas são muito mais rápidas para arquivos pequenos;
 - o daemon escuta somente em `127.0.0.1:33110`;
-- é encerrado quando o app fecha; se o processo cair, a próxima execução pode reutilizar a porta;
+- o app exige uma resposta de versão compatível do daemon que iniciou. Em caso de porta ocupada, usa `clamscan`. Ao fechar, encerra somente seu próprio daemon;
 - `HORASH_CLAMD=0` desativa o daemon e força `clamscan`;
 - `HORASH_CLAMD_PORT` muda a porta (padrão `33110`).
 
 O ganho maior é em lote e em arquivos pequenos/médios. Em um único arquivo muito grande, o custo de leitura/varredura ainda domina.
+
+O painel mostra a data de modificação local de `daily.cvd` ou `daily.cld` quando disponível. Essa data não garante que o banco esteja atualizado.
 
 Medição de referência (Windows, `README.md`): primeira verificação ~12–17 s (carga do banco); seguintes ~0,02 s. Os números variam com CPU, disco e tamanho do arquivo.
 
@@ -46,15 +50,15 @@ Atualizar assinaturas:
 & "$env:LOCALAPPDATA\horash\clamav\freshclam.exe" --datadir="$env:LOCALAPPDATA\horash\clamav\db"
 ```
 
-O app **não** agenda `freshclam`; o banco só é atualizado quando você roda o comando ou o bootstrap.
+O agendamento do `freshclam` é [opcional](../usage.md#agendamento-opcional-do-freshclam). Sem ele, o banco só é atualizado ao executar o comando ou o bootstrap.
 
 ## YARA
 
-- Binário oficial do VirusTotal (tenta 4.5.x). Se nenhum mirror funcionar, o instalador tenta `yara-python` via pip, mas o scanner procura `yara64.exe`, `yara.exe` ou `yara`; nesse cenário o engine pode aparecer indisponível.
+- O instalador valida o ZIP oficial do YARA 4.6.0 com SHA-256 e testa as regras antes da troca. O scanner prefere o executável oficial. Na instalação Python, se nenhum binário estiver disponível, usa `yara-python` em subprocesso com as regras fonte e o mesmo timeout. O executável empacotado exige o binário nativo. O setup offline instala motores e dados ao lado do executável.
 - Destino: `%LOCALAPPDATA%\horash\yara` (ou `yara/` no checkout).
 - Regras: [YARA Forge](https://github.com/YARAHQ/yara-forge), release `latest`.
 - Pacotes: `core`, `extended`, `full` (`full` é o padrão).
-- O instalador tenta a API do GitHub para obter o asset e o digest SHA-256. Se a API falhar, usa `releases/latest/download` **sem checksum**.
+- O instalador exige o digest SHA-256 do pacote do YARA Forge. Quando a fonte está indisponível, preserva as regras existentes ou usa o fallback local. A opção `-KeepRules` recompila o conjunto instalado para a nova versão do YARA.
 - As regras são compiladas com `yarac64.exe` para `<pacote>.yarc`; o scanner usa o `.yarc` quando ele é mais novo que o `.yar`.
 
 Arquivos:

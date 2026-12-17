@@ -14,7 +14,12 @@ const localHealthText = document.getElementById('localHealthText');
 const localHealthDetail = document.getElementById('localHealthDetail');
 const localDot = document.getElementById('localDot');
 const apiKeyInput = document.getElementById('apiKey');
-const serverDot = document.getElementById('serverDot');
+const localOnly = document.getElementById('localOnly');
+const batchProgress = document.getElementById('batchProgress');
+const modeHint = document.getElementById('modeHint');
+const VT_MIN_VALID = 10;
+const VT_MIN_COVERAGE = 0.8;
+const VT_MAX_AGE_DAYS = 30;
 
 const MAX_LOCAL_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024;
 const VT_FILE_LIMIT_BYTES = 650 * 1024 * 1024;
@@ -35,8 +40,8 @@ document.addEventListener('selectionchange', ()=>{
   }
 });
 
-function formatBytes(b){ if(!b) return '0 B'; const k=1024,s=['B','KB','MB','GB'], i=Math.floor(Math.log(b)/Math.log(k)); return parseFloat((b/Math.pow(k,i)).toFixed(2))+' '+s[i]; }
-function escapeHtml(s){ return s.replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+function formatBytes(b){ if(!b) return '0 B'; const k=1024,s=['B','KiB','MiB','GiB','TiB'], i=Math.min(s.length-1,Math.floor(Math.log(b)/Math.log(k))); return parseFloat((b/Math.pow(k,i)).toFixed(2))+' '+s[i]; }
+function escapeHtml(s){ return String(s ?? "").replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
 function hashProgressText(f){
   const pct = Math.round((f.progress||0)*100);
   return `⏳ ${pct}%` + (f.size>50*1024*1024 ? ` (${formatBytes(f.hashed||0)} / ${formatBytes(f.size)})` : '');
@@ -46,7 +51,7 @@ const VT_CATEGORIES = ['malicious','suspicious','undetected','harmless','timeout
 
 function vtCounts(stats){
   const c = {};
-  for(const k of VT_CATEGORIES) c[k] = (stats && stats[k]) || 0;
+  for(const k of VT_CATEGORIES) c[k] = Number.isSafeInteger(stats?.[k]) && stats[k]>0 ? stats[k] : 0;
   return c;
 }
 
@@ -58,32 +63,61 @@ function vtCountsFromResults(results){
   const c = vtCounts(null);
   for(const v of Object.values(results || {})){
     const cat = v && v.category;
-    c[cat in c ? cat : 'undetected']++;
+    if(VT_CATEGORIES.includes(cat)) c[cat]++;
   }
   return c;
 }
 
-// VT limpo = resumo e detalhes por engine batem, sem nenhuma detecção.
-function vtPassedClean(vt){
-  if(!vt?.stats || !vt.results || !Object.keys(vt.results).length) return false;
+// Política da triagem local. Ausência de detecções, sozinha, não dispensa o scan.
+function vtReason(vt){
+  if(!vt?.stats) return vt?.error ? 'VT sem resultado' : 'VT não consultado';
+  if(vtHasDetection(vt)) return 'VT acusou detecção';
+  if(vt.conflict) return 'capturas do VT divergentes';
+  if(!vt.results || Array.isArray(vt.results) || typeof vt.results!=='object') return 'VT sem detalhes por motor';
+  if(Object.entries(vt.stats).some(([k,n])=>!VT_CATEGORIES.includes(k) || !Number.isSafeInteger(n) || n<0)
+      || Object.values(vt.results).some(v=>!VT_CATEGORIES.includes(v?.category))) return 'categorias ou valores inválidos no VT';
   const stats = vtCounts(vt.stats);
-  if(!vtTotal(stats) || stats.malicious + stats.suspicious > 0) return false;
   const details = vtCountsFromResults(vt.results);
-  return VT_CATEGORIES.every(k => stats[k] === details[k]);
+  if(VT_CATEGORIES.some(k=>stats[k]!==details[k])) return 'VT sem detalhes por motor ou resumo divergente';
+  const valid = stats.undetected + stats.harmless;
+  if(valid<VT_MIN_VALID || valid<vtTotal(stats)*VT_MIN_COVERAGE){
+    return `cobertura insuficiente para dispensa (mínimo de ${VT_MIN_VALID} análises válidas e ${VT_MIN_COVERAGE*100}%)`;
+  }
+  if(!Number.isSafeInteger(vt.date) || vt.date<=0 || vt.date*1000>Date.now()) return 'data da análise ausente ou inválida';
+  if(Date.now()-vt.date*1000>VT_MAX_AGE_DAYS*86400000) return `análise com mais de ${VT_MAX_AGE_DAYS} dias`;
+  return '';
+}
+
+function vtPassedClean(vt){
+  return !vtReason(vt);
+}
+
+function vtHasDetection(vt){
+  if(!vt) return false;
+  const c = vtCounts(vt.stats);
+  if(c.malicious+c.suspicious>0) return true;
+  return Object.values(vt.results || {}).some(v=>v?.category==='malicious' || v?.category==='suspicious');
+}
+
+function priorityScan(file){
+  return file.size>VT_FILE_LIMIT_BYTES && (!!file.nativeToken || file.size<=MAX_LOCAL_UPLOAD_BYTES);
+}
+
+function byScanPriority(a,b){
+  return Number(priorityScan(b))-Number(priorityScan(a)) || a.size-b.size;
 }
 
 function localScanReason(f){
-  if(f.size > VT_FILE_LIMIT_BYTES) return 'acima de 650 MiB (limite do VT)';
-  const s = f.vt?.stats;
-  if(s && (s.malicious||0)+(s.suspicious||0) > 0) return 'VT acusou detecção';
-  if(!s) return f.vt?.error ? 'VT sem resultado' : 'VT não consultado';
-  return 'VT sem detalhes por engine ou resumo divergente';
+  if(f.localOnly) return 'modo somente local';
+  if(priorityScan(f)) return 'acima de 650 MiB';
+  if(vtCooldownUntil>Date.now()) return 'limite de consultas do VT';
+  return vtReason(f.vt);
 }
 
 // Um resultado limpo do VT dispensa o scan local, inclusive se ele já estava na fila.
 function applyVtResult(f){
-  if(!vtPassedClean(f.vt) || f.size > VT_FILE_LIMIT_BYTES) return;
-  if(f.local && !f.local.queued) return;
+  if(f.localOnly || !vtPassedClean(f.vt) || !f.size || f.size > VT_FILE_LIMIT_BYTES) return;
+  if(f.local && (!f.local.queued || f.local.manual)) return;
   if(f.local?.queued){
     const i = scanQueue.findIndex(j=>j.id===f.id);
     if(i < 0) return;
@@ -91,38 +125,58 @@ function applyVtResult(f){
     queuedScanIds.delete(f.id);
   }
   f.local = { skipped:true, viaVT:true, id:f.id };
-  if(isSelecting) pendingRender=true; else render();
+  refreshFile(f);
 }
 
-function updateRowProgress(id){
+function updateRowProgress(entry){
   // Atualiza só a barra do row sem recriar tabela (preserva seleção)
-  const entry = files.find(x=>x.id===id);
-  if(!entry) return;
-  const row = document.querySelector(`tr[data-fid="${id}"]`);
+  const row = rowsById.get(entry.id);
   if(!row) return;
   const fill = row.querySelector('.progress-fill');
   if(fill && entry.progress!=null) fill.style.width = Math.round(entry.progress*100)+'%';
   const status = row.querySelector('.hashing-status');
   if(status && entry.progress!=null) status.textContent = hashProgressText(entry);
-  const localFill = row.querySelector('.local-progress');
+  if(entry.local?.loading){
+    const badge = row.cells[3].firstElementChild;
+    if(badge && !entry.local.native) badge.textContent = `⏳ ${Math.round(entry.local.uploadProgress*100)}%`;
+  }
+  if(entry.id!==selectedId || isSelecting) return;
+  if(entry.status==='hashing'){
+    const progress = inspector.querySelector('.detail-progress .progress-fill');
+    if(progress){
+      progress.style.width = Math.round(entry.progress*100)+'%';
+      const card = progress.closest('.detail-card');
+      card.querySelector('.hashing').textContent = progress.style.width;
+      card.querySelector('.detail-stats').textContent = formatBytes(entry.hashed)+' / '+formatBytes(entry.size);
+      inspector.querySelector('.detail-meta').innerHTML = rowDot(entry)+formatBytes(entry.size)+' • '+statusText(entry);
+    }
+  }
+  const localFill = inspector.querySelector('.local-progress');
   if(localFill && entry.local?.uploadProgress!=null) localFill.style.width = Math.round(entry.local.uploadProgress*100)+'%';
-  const localStatus = row.querySelector('.local-status');
+  const localStatus = inspector.querySelector('.local-status');
   if(localStatus && entry.local?.startTime){
     const elapsed = ((Date.now()-entry.local.startTime)/1000).toFixed(1);
     const pct = Math.round(entry.local.uploadProgress*100);
-    const phase = pct<70 ? 'enviando' : (pct<95 ? 'scan' : 'fim');
+    const phase = entry.local.native ? 'scan direto' : pct<70 ? 'enviando' : (pct<95 ? 'scan' : 'fim');
     localStatus.textContent = `⏳ ${phase} ${elapsed}s`;
   }
 }
 
 function updateToolbar(){
-  const done = files.filter(f=>f.hash).length;
-  countEl.textContent = files.length===0 ? 'Nenhum arquivo na custódia' : `${files.length} na bandeja • ${done} com hash`;
-  clearBtn.disabled = files.length===0;
-  copyAllBtn.disabled = done===0;
-  openAllVtBtn.disabled = done===0;
-  checkAllApiBtn.disabled = done===0;
-  scanAllLocalBtn.disabled = done===0;
+  let hashed = 0, finished = 0;
+  for(const f of files){
+    if(f.hash) hashed++;
+    if(f.status==='error' || (f.local && !f.local.queued && !f.local.loading && !f.pendingQueries)) finished++;
+  }
+  countEl.textContent = files.length ? `${finished}/${files.length} finalizados • ${hashed} com hash` : 'Nenhum arquivo na bandeja';
+  batchProgress.hidden = !files.length;
+  batchProgress.max = files.length || 1;
+  batchProgress.value = finished;
+  clearBtn.disabled = !files.length;
+  copyAllBtn.disabled = !hashed;
+  openAllVtBtn.disabled = !hashed || localOnly.checked;
+  checkAllApiBtn.disabled = !hashed || localOnly.checked;
+  scanAllLocalBtn.disabled = !hashed;
 }
 
 function vtStatsLine(stats){
@@ -130,13 +184,16 @@ function vtStatsLine(stats){
   return `${c.undetected+c.harmless} limpos • ${c.malicious} mal • ${c.suspicious} sus • ${c.timeout+c.failure+c['confirmed-timeout']} timeout • ${c['type-unsupported']} não suportado`;
 }
 
-function vtBadgeCompact(stats){
+function vtBadgeCompact(vt){
+  const stats = vt?.stats;
   if(!stats) return '<span class="vt-badge vt-unknown">—</span>';
   const c = vtCounts(stats);
   const total = vtTotal(c);
   if(!total) return '<span class="vt-badge vt-unknown">—</span>';
   const detected = c.malicious+c.suspicious;
   if(detected>0) return `<span class="vt-badge ${detected>3?'vt-malicious':'vt-suspicious'}">${detected}/${total}</span>`;
+  if(vtHasDetection(vt)) return '<span class="vt-badge vt-suspicious">Detecção nos detalhes</span>';
+  if(!vtPassedClean(vt)) return '<span class="vt-badge vt-suspicious">Inconclusivo</span>';
   return `<span class="vt-badge vt-clean">✓ ${c.undetected+c.harmless}/${total}</span>`;
 }
 
@@ -146,6 +203,7 @@ function localBadgeCompact(local){
   if(local.unsupported) return '<span class="vt-badge vt-unknown">N/A</span>';
   if(local.skipped) return '<span class="vt-badge vt-unknown">VT</span>';
   if(local.loading){
+    if(local.native) return '<span class="vt-badge vt-suspicious">⏳ scan</span>';
     const pct = local.uploadProgress!=null ? Math.round(local.uploadProgress*100) : 30;
     return `<span class="vt-badge vt-suspicious">⏳ ${pct}%</span>`;
   }
@@ -161,9 +219,10 @@ function fileTone(f){
   if(f.local?.infected) return 'red';
   if(f.vt?.stats && (f.vt.stats.malicious||0) > 3) return 'red';
   if(f.local?.queued || f.local?.unsupported) return 'yellow';
-  if(f.vt?.stats && ((f.vt.stats.malicious||0) + (f.vt.stats.suspicious||0)) > 0) return 'yellow';
+  if(vtHasDetection(f.vt) || f.vt?.conflict) return 'yellow';
   if(f.local?.error || f.local?.complete === false) return 'yellow';
-  if(f.hash) return 'green';
+  if(f.vt?.loading || f.local?.loading) return 'hashing';
+  if(f.local?.complete || (f.local?.skipped && vtPassedClean(f.vt))) return 'green';
   return '';
 }
 
@@ -182,9 +241,10 @@ function hashCell(f){
 }
 
 function vtCell(f){
+  if(f.localOnly && !f.vt?.stats) return '<span class="vt-badge vt-unknown">Local</span>';
   if(f.vt?.loading) return '<span class="status hashing">⏳</span>';
   if(f.vt?.error) return `<span class="status" title="${escapeHtml(f.vt.error)}">❌</span>`;
-  if(f.vt?.stats) return vtBadgeCompact(f.vt.stats);
+  if(f.vt?.stats) return vtBadgeCompact(f.vt);
   return '<span class="vt-badge vt-unknown">—</span>';
 }
 function vtLogsHtml(stats, results){
@@ -197,11 +257,11 @@ function vtLogsHtml(stats, results){
   let html = `<div style="margin-top:8px;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:8px;font-family:ui-monospace,Consolas,monospace;font-size:10px;line-height:1.6">`;
   html += `<div style="color:var(--text-2);margin-bottom:6px">Logs VT: <b style="color:var(--text)">${clean}/${total} passaram</b> • ${mal} maliciosos • ${susp} suspeitos • ${timeout+fail+conf} timeout • ${unsup} não suportado</div>`;
   if(results && typeof results==='object'){
-    const entries = Object.entries(results);
+    const entries = Object.entries(results).filter(([,v])=>v && typeof v==='object');
     const allMal = entries.filter(([,v])=>v.category==='malicious');
     const allSusp = entries.filter(([,v])=>v.category==='suspicious');
     const allTimeout = entries.filter(([,v])=>v.category==='timeout' || v.category==='confirmed-timeout');
-    const allUnsup = entries.filter(([,v])=>v.category==='type-unsupported' || (v.result||'').toLowerCase().includes('unable to process'));
+    const allUnsup = entries.filter(([,v])=>v.category==='type-unsupported' || String(v.result||'').toLowerCase().includes('unable to process'));
     const allFail = entries.filter(([,v])=>v.category==='failure');
     const malList = allMal.slice(0,12);
     const suspList = allSusp.slice(0,6);
@@ -239,8 +299,8 @@ function vtLogsHtml(stats, results){
       html += `<div style="color:var(--muted);margin-top:6px">Failure (${allFail.length}${more}):</div>`;
       html += failList.map(([k,v])=>`<div>• ${escapeHtml(k)} → ${escapeHtml(v.result||'failure')}</div>`).join('');
     }
-    if(!allMal.length && !allSusp.length && !allTimeout.length && !allUnsup.length && !allFail.length){
-      html += `<div style="color:var(--muted)">Nenhum engine marcou como malicioso — ${clean} passaram limpos.</div>`;
+    if(clean>0 && !mismatch && !allMal.length && !allSusp.length && !allTimeout.length && !allUnsup.length && !allFail.length){
+      html += `<div style="color:var(--muted)">Nenhum detalhe indica detecção — ${clean} passaram limpos.</div>`;
     }
     const shownKeys = new Set([...malList, ...suspList, ...timeoutList, ...unsupList, ...failList].map(([k])=>k));
     const remaining = entries.filter(([k])=>!shownKeys.has(k));
@@ -268,10 +328,11 @@ function formatMs(ms){
 function localBadge(local){
   if(!local) return '<span class="vt-badge vt-unknown">—</span>';
   if(local.queued) return `<span class="vt-badge vt-unknown">⏳ na fila</span><div class="vt-detail">Aguardando um dos 2 slots de scan local.${local.reason?` Motivo: ${escapeHtml(local.reason)}.`:''}</div>`;
-  if(local.unsupported) return '<span class="vt-badge vt-unknown">— N/A</span><div class="vt-detail">Scan local não aceita arquivos acima de 10 GiB.</div>';
+  if(local.unsupported) return `<span class="vt-badge vt-unknown">— N/A</span><div class="vt-detail">Scan local indisponível para ${escapeHtml(local.reason)}.</div>`;
   if(local && local.skipped) return '<span class="vt-badge vt-unknown" style="opacity:0.7">— VT usado</span><div class="vt-detail">Scan local não necessário (VT OK)</div>';
   if(local.loading){
     const elapsed = local.startTime ? ((Date.now()-local.startTime)/1000).toFixed(1) : '0.0';
+    if(local.native) return '<span class="status hashing local-status">⏳ scan direto '+elapsed+'s</span>';
     const pct = local.uploadProgress!=null ? Math.round(local.uploadProgress*100) : 30;
     const phase = pct<70 ? 'enviando' : (pct<95 ? 'scan' : 'fim');
     return `<span class="status hashing local-status">⏳ ${phase} ${elapsed}s</span><div class="progress-bar"><div class="progress-fill local-progress" style="width:${pct}%"></div></div>`;
@@ -294,11 +355,14 @@ function statusText(f){
   if(f.status==='error') return 'erro no hash';
   if(f.local?.queued) return 'na fila do scan local';
   if(f.local?.infected) return 'infectado';
-  if((f.vt?.stats?.malicious||0) + (f.vt?.stats?.suspicious||0) > 0) return 'detectado';
-  if(f.local?.unsupported) return 'scan local indisponível (>10 GiB)';
+  if(vtHasDetection(f.vt)) return 'detectado';
+  if(f.local?.unsupported) return `scan local indisponível (${f.local.reason})`;
   if(f.local?.error || f.local?.complete === false) return 'parcial';
+  if(f.vt?.loading) return 'consultando VT';
+  if(f.pendingQueries && f.vt?.rateLimited) return 'nova consulta VT pendente';
   if(f.local?.skipped) return 'VT usado';
-  if(f.hash) return 'pronto';
+  if(f.local?.loading) return 'scan local em andamento';
+  if(f.local?.complete) return 'pronto';
   return 'aguardando';
 }
 
@@ -307,19 +371,30 @@ function vtDetailBlock(f){
   let body = '';
   if(!f.hash){
     body = `<div class="detail-empty">${f.status==='error'?'Hash não gerado.':'Aguardando hash.'}</div>`;
+  } else if(f.localOnly && !stats){
+    body = '<div class="detail-empty">Consulta desativada no modo somente local.</div>';
   } else if(f.vt?.loading){
     body = '<div class="status hashing">⏳ consultando VirusTotal…</div>';
   } else if(f.vt?.error){
-    body = `<div class="detail-warn">${escapeHtml(f.vt.error)}</div>`;
+    const retry = f.pendingQueries && f.vt.rateLimited ? ` Nova tentativa a partir de ${new Date(vtCooldownUntil).toLocaleTimeString("pt-BR")}.` : '';
+    body = `<div class="detail-warn">${escapeHtml(f.vt.error)}${retry}</div>`;
   } else if(!stats){
     body = '<div class="detail-empty">Sem resultado do VT.</div>';
   } else {
+    const counts = vtCounts(stats);
+    const valid = counts.undetected + counts.harmless + counts.suspicious + counts.malicious;
+    const total = vtTotal(counts);
+    const date = Number.isSafeInteger(f.vt.date) && f.vt.date>0 ? new Date(f.vt.date*1000).toLocaleDateString('pt-BR') : 'sem data';
+    const reason = vtReason(f.vt);
+    const report = localOnly.checked ? '' : `<a href="https://www.virustotal.com/gui/file/${f.hash}" target="_blank" rel="noopener noreferrer">abrir no VT ↗</a>`;
     body = `<div class="detail-stats">${vtStatsLine(stats)}</div>
+      <div class="vt-detail">Cobertura de ${valid}/${total} motores (${total ? Math.floor(valid/total*100) : 0}%) • ${f.vt.via==='api'?'API':'site'} • ${date}</div>
+      ${reason ? `<div class="detail-warn">${escapeHtml(reason)}</div>` : ''}
       ${vtLogsHtml(stats, f.vt.results)}
-      <div class="vt-detail"><a href="https://www.virustotal.com/gui/file/${f.hash}" target="_blank" rel="noopener noreferrer">abrir no VT ↗</a>${f.vt.date ? ` • ${new Date(f.vt.date*1000).toLocaleDateString('pt-BR')}` : ''}</div>`;
+      <div class="vt-detail">${report}</div>`;
   }
   return `<section class="detail-card">
-    <div class="detail-card-head"><b>VirusTotal</b>${vtBadgeCompact(stats)}</div>
+    <div class="detail-card-head"><b>VirusTotal</b>${vtBadgeCompact(f.vt)}</div>
     ${body}
   </section>`;
 }
@@ -333,7 +408,7 @@ function localDetailBlock(f){
     ${f.local?.clamav?.signature ? `<div class="vt-detail">ClamAV: ${escapeHtml(f.local.clamav.signature)}</div>` : ''}
     ${f.local?.yara?.signature ? `<div class="vt-detail">YARA: ${escapeHtml(f.local.yara.signature)}</div>` : ''}`;
   return `<section class="detail-card">
-    <div class="detail-card-head"><b>Scan local</b>${localBadgeCompact(f.local)}</div>
+    <div class="detail-card-head"><b>Scan local${f.nativeToken?" · direto do disco":""}</b>${localBadgeCompact(f.local)}</div>
     ${body}${signatures}
   </section>`;
 }
@@ -344,7 +419,7 @@ function renderInspector(f){
     return;
   }
   const hash = f.hash || '';
-  const canVT = !!hash;
+  const canVT = !!hash && !localOnly.checked;
   const pct = Math.round((f.progress||0)*100);
   const progress = f.status==='hashing'
     ? `<section class="detail-card">
@@ -363,7 +438,7 @@ function renderInspector(f){
       <div class="detail-actions">
         ${hash ? `<button class="btn-sm" onclick="copyHash('${hash}', this)">Copiar</button>` : ''}
         ${canVT ? `<button class="btn-sm" onclick="openVTIncognito('${hash}')">VT anônimo</button>` : ''}
-        ${hash ? `<button class="btn-sm" onclick="checkOne('${f.id}')">API</button>` : ''}
+        ${canVT ? `<button class="btn-sm" onclick="checkOne('${f.id}')">API</button>` : ''}
         ${hash ? `<button class="btn-sm primary" onclick="scanLocal('${f.id}')">Scan local</button>` : ''}
       </div>
     </div>
@@ -386,11 +461,41 @@ function selectFile(id){
   renderInspector(files.find(f=>f.id===id));
 }
 
+// Consolida eventos do mesmo quadro. A linha mantém foco e seleção.
+const rowsById = new Map();
+const changedFiles = new Set();
+let refreshFrame = 0;
+function refreshFile(file){
+  changedFiles.add(file);
+  if(refreshFrame) return;
+  refreshFrame = requestAnimationFrame(()=>{
+    refreshFrame = 0;
+    if(isSelecting) pendingRender = true;
+    else for(const f of changedFiles){
+      const row = rowsById.get(f.id);
+      if(!row) continue;
+      row.querySelector('.row-dot').className = 'row-dot '+fileTone(f);
+      row.cells[1].innerHTML = hashCell(f);
+      row.cells[2].innerHTML = vtCell(f);
+      row.cells[3].innerHTML = localBadgeCompact(f.local);
+      if(selectedId===f.id){
+        const expanded = inspector.querySelector('details')?.open;
+        renderInspector(f);
+        if(expanded) inspector.querySelector('details')?.setAttribute('open','');
+      }
+    }
+    changedFiles.clear();
+    updateToolbar();
+  });
+}
+
 function render(){
   if(isSelecting){ pendingRender=true; updateToolbar(); return; }
+  rowsById.clear();
+  changedFiles.clear();
   if(files.length===0){
     selectedId = null;
-    tbody.innerHTML='<tr><td colspan="5"><div class="empty-state"><span>⬢</span><b>Bandeja vazia</b>Solte arquivos acima. Hash local + VT + ClamAV/YARA. Fechar limpa tudo.<br><span style="font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--muted);margin-top:8px;display:inline-block;border:1px dashed var(--border);padding:4px 8px;border-radius:999px">01 Hash → 02 Verify → 03 Scan</span></div></td></tr>';
+    tbody.innerHTML='<tr><td colspan="5"><div class="empty-state"><span>⬢</span><b>Bandeja vazia</b>Selecione ou solte arquivos para começar.</div></td></tr>';
     renderInspector(null);
     updateToolbar(); return;
   }
@@ -409,6 +514,7 @@ function render(){
     </tr>`;
   }).join('');
   tbody.querySelectorAll('tr[data-fid]').forEach(tr=>{
+    rowsById.set(tr.dataset.fid,tr);
     const select = () => selectFile(tr.dataset.fid);
     tr.addEventListener('click', select);
     tr.addEventListener('keydown', e => {
@@ -419,120 +525,220 @@ function render(){
   updateToolbar();
 }
 
-async function computeSha256(file, onProgress){
-  if(file.size < 50 * 1024 * 1024){
+const hashPool = new HashPool(1);
+const hashLimit = document.getElementById('hashLimit');
+hashLimit.addEventListener('change', ()=>hashPool.setLimit(Number(hashLimit.value)));
+
+const nativePick = document.getElementById('nativePick');
+let trayGeneration = 0;
+function releaseNative(tokens){
+  if(tokens.length) window.pywebview.api.release_file(tokens).catch(()=>{});
+}
+function enableNativePicker(){
+  const api = window.pywebview?.api;
+  if(api?.choose_files && api.hash_file && api.scan_file && api.release_file){
+    nativePick.hidden = false;
+    dropZone.querySelector('.subtitle').textContent = 'Direto do disco evita a cópia temporária e aceita arquivos acima de 10 GiB';
+  }
+}
+window.addEventListener('pywebviewready', enableNativePicker);
+enableNativePicker();
+
+nativePick.addEventListener('click', async ()=>{
+  const generation = trayGeneration;
+  nativePick.disabled = true;
+  try{
+    const chosen = await window.pywebview.api.choose_files();
+    if(generation !== trayGeneration){
+      if(Array.isArray(chosen)) releaseNative(chosen.map(file=>file.token));
+      return;
+    }
+    if(chosen?.error) showToast(escapeHtml(chosen.error));
+    else if(chosen?.length) addFiles(chosen, true);
+  }catch{
+    showToast('Falha ao abrir a seleção nativa. Tente Selecionar.');
+  }finally{
+    nativePick.disabled = false;
+  }
+});
+
+async function hashNative(entry, progress, signal){
+  const api = window.pywebview.api;
+  const token = entry.nativeToken;
+  let timer;
+  let done = false;
+  const poll = async ()=>{
+    if(signal.aborted || done) return;
     try{
-      const buf = await file.arrayBuffer();
-      const hashBuf = await crypto.subtle.digest('SHA-256', buf);
-      if(onProgress) onProgress(1, file.size);
-      return Array.from(new Uint8Array(hashBuf)).map(b=>b.toString(16).padStart(2,'0')).join('');
-    }catch(e){ console.warn("Web Crypto falhou, streaming:", e); }
+      const n = await api.hash_progress(token);
+      if(!signal.aborted && !done && entry.size && n>=0) progress(n/entry.size,n);
+    }catch{ /* Progresso indisponível. O hash ainda pode terminar. */ }
+    if(!done && !signal.aborted) timer = setTimeout(poll,500);
+  };
+  if(api.hash_progress) timer = setTimeout(poll,500);
+  try{
+    const result = await api.hash_file(token);
+    if(!/^[a-f0-9]{64}$/.test(result?.hash)) throw new Error(result?.error || 'Hash nativo inválido');
+    return result.hash;
+  }finally{
+    done = true;
+    clearTimeout(timer);
   }
-  const chunkSize = 4 * 1024 * 1024;
-  const chunks = Math.ceil(file.size / chunkSize);
-  const lib = (typeof window !== 'undefined' && window.sha256) ? window.sha256 : (typeof sha256 !== 'undefined' ? sha256 : null);
-  const hasher = (lib && lib.create) ? lib.create() : null;
-  if(!hasher) throw new Error("lib sha256 não carregada");
-  for(let i=0;i<chunks;i++){
-    const start = i * chunkSize;
-    const end = Math.min(start + chunkSize, file.size);
-    const slice = file.slice(start, end);
-    const buf = await slice.arrayBuffer();
-    hasher.update(new Uint8Array(buf));
-    if(onProgress) onProgress((i+1)/chunks, end);
-    if(i % 4 === 0) await new Promise(r=>setTimeout(r, 0));
-  }
-  return hasher.hex();
 }
 
 // VT serial (rate limit); o hash do próximo arquivo roda durante a espera.
 let vtChain = Promise.resolve();
 let vtCooldownUntil = 0;
 
-async function finishVt(e){
-  const key = apiKeyInput.value.trim();
-  if(key){ await checkOne(e.id); } else { await scrapeVTOne(e.id); }
-  const cur = files.find(x=>x.id===e.id);
-  if(!cur) return;
-  if(cur.vt?.rateLimited){
-    vtCooldownUntil = Date.now() + (cur.vt.retryAfter || 60) * 1000;
-    if(!e._vtRetried){
-      e._vtRetried = true;
-      queueVt(e);
-      return;
-    }
-  }
-  const clean = vtPassedClean(cur.vt);
-  if(clean && e.size <= VT_FILE_LIMIT_BYTES){
-    if(!cur.local){
-      cur.local = { skipped:true, viaVT:true, id:e.id };
-      if(isSelecting) pendingRender=true; else render();
-    }
-  } else if(e.size <= MAX_LOCAL_UPLOAD_BYTES){
-    enqueueScan(e.id);
-  } else {
-    cur.local = { unsupported: true, reason: 'acima de 10 GiB', id: e.id };
-    if(isSelecting) pendingRender=true; else render();
-  }
+let nextApiAt = 0;
+let vtSession = new AbortController();
+
+
+function finishVt(file){
+  // Arquivos grandes já receberam a decisão local logo após o hash.
+  if(file.localOnly || !file.size || file.size > VT_FILE_LIMIT_BYTES) return;
+  if(vtPassedClean(file.vt)) applyVtResult(file);
+  else if(!file.local || file.local.skipped) enqueueScan(file.id);
 }
 
-function queueVt(e){
-  vtChain = vtChain.then(async ()=>{
-    const wait = vtCooldownUntil - Date.now();
-    if(wait > 0) await new Promise(r=>setTimeout(r, wait));
-    return finishVt(e);
-  }).catch(err=>console.error('VT erro', e.name, err));
-  return vtChain;
+function waitForVt(ms, signal){
+  if(ms<=0 || signal.aborted) return Promise.resolve();
+  return new Promise(resolve=>{
+    const timer = setTimeout(done, ms);
+    function done(){
+      clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    }
+    signal.addEventListener('abort', done, {once:true});
+  });
 }
 
-async function addFiles(list){
-  const news = Array.from(list).map(file=>({ id:Math.random().toString(36).slice(2)+Date.now(), name:file.name, size:file.size, fileObj:file, rawFile: file, hash:null, status:'hashing', progress:0, hashed:0, vt:null, local:null }));
-  // >650 MiB primeiro (scan local não pode esperar o VT); o resto do menor para o maior.
-  const isBig = f => f.size > VT_FILE_LIMIT_BYTES;
-  news.sort((a,b)=> (isBig(b)-isBig(a)) || (a.size-b.size));
+// Compartilha somente consultas pendentes. Uma nova consulta manual após a
+// conclusão sempre busca um resultado atualizado.
+const pendingVt = new Map();
+
+function fallbackDuringCooldown(targets){
+  const eligible = Array.from(targets).filter(f=>f.size<=VT_FILE_LIMIT_BYTES && (!f.local || f.local.skipped));
+  if(eligible.length) enqueueScans(eligible);
+}
+
+function queueVt(file, key=apiKeyInput.value.trim()){
+  if(localOnly.checked) return Promise.resolve();
+  file.localOnly = false;
+  if(Date.now()<vtCooldownUntil) fallbackDuringCooldown([file]);
+  const {signal} = vtSession;
+  const existing = pendingVt.get(file.hash);
+  if(existing?.key===key && existing.signal===signal){
+    if(!existing.targets.has(file)){
+      existing.targets.add(file);
+      file.pendingQueries = (file.pendingQueries||0)+1;
+    }
+    return existing.promise;
+  }
+  const targets = new Set([file]);
+  file.pendingQueries = (file.pendingQueries||0)+1;
+  refreshFile(file);
+  const request = {key, targets, signal};
+  pendingVt.set(file.hash, request);
+  request.promise = vtChain = vtChain.then(async()=>{
+    let result;
+    for(let attempt=0; attempt<2; attempt++){
+      const ready = Math.max(vtCooldownUntil, key ? nextApiAt : 0);
+      await waitForVt(ready-Date.now(), signal);
+      if(signal.aborted) return;
+      if(key) nextApiAt = Date.now()+16000;
+      for(const target of targets){
+        target.vt = {loading:true};
+        refreshFile(target);
+      }
+      try{
+        result = await fetchVT(file.hash, key, signal);
+        break;
+      }catch(err){
+        if(signal.aborted) return;
+        result = {error:err.message, rateLimited:err.rateLimited, retryAfter:err.retryAfter};
+        if(!err.rateLimited) break;
+        vtCooldownUntil = Date.now()+(err.retryAfter || 60)*1000;
+        for(const target of targets){
+          target.vt = result;
+          refreshFile(target);
+        }
+        // Não bloquear os scans locais dos demais hashes durante o cooldown.
+        fallbackDuringCooldown(files.filter(f=>f.pendingQueries));
+      }
+    }
+    if(signal.aborted) return;
+    for(const target of targets){
+      target.vt = result;
+      finishVt(target);
+    }
+  }).catch(err=>console.error('VT erro', file.name, err)).finally(()=>{
+    if(pendingVt.get(file.hash)===request) pendingVt.delete(file.hash);
+    for(const target of targets){
+      target.pendingQueries--;
+      refreshFile(target);
+    }
+  });
+  return request.promise;
+}
+
+async function addFiles(list, native=false){
+  const news = Array.from(list, file=>({
+    id:crypto.randomUUID(), name:file.name, size:file.size, localOnly:localOnly.checked,
+    rawFile:native ? null : file, nativeToken:native ? file.token : null,
+    hash:null, status:'hashing', progress:0, hashed:0, vt:null, local:null
+  }));
+  news.sort(byScanPriority);
   files.push(...news);
   files.sort((a,b)=>a.size-b.size);
   if(!selectedId && news.length) selectedId = files[0].id;
   render();
-  for(const e of news){
+  await Promise.all(news.map(async e=>{
+    const progress = (p,hashed)=>{
+      e.progress = p;
+      e.hashed = hashed;
+      updateRowProgress(e);
+    };
     try{
-      e.hash = await computeSha256(e.fileObj, (p, hashed)=>{
-        e.progress = p; e.hashed = hashed;
-        if(isSelecting){
-          updateRowProgress(e.id);
-        } else if(!e._lastRender || Date.now() - e._lastRender > 200){
-          e._lastRender = Date.now();
-          // se estiver selecionando, não recria tabela
-          if(isSelecting) updateRowProgress(e.id); else render();
-        } else {
-          // atualização leve sem recriar
-          updateRowProgress(e.id);
-        }
-      });
-      e.status='done'; e.progress=1;
-    }catch(err){ console.error("hash erro", e.name, err); e.status='error'; e.error = err.message || 'falha'; }
-    delete e.fileObj;
-    if(isSelecting){ pendingRender=true; } else { render(); }
-    if(e.status==='done'){
-      // Acima do limite do VT, o scan local não espera a consulta ao VT.
-      if(e.size > VT_FILE_LIMIT_BYTES && e.size <= MAX_LOCAL_UPLOAD_BYTES) enqueueScan(e.id);
-      // O hash do próximo roda enquanto este consulta o VT.
-      queueVt(e);
+      e.hash = await hashPool.submit(e, signal=>e.nativeToken
+        ? hashNative(e,progress,signal) : computeSha256(e.rawFile,progress,signal));
+      e.status='done';
+      e.progress=1;
+      e.hashed=e.size;
+    }catch(err){
+      if(err.name==='AbortError' && !files.includes(e)) return;
+      e.status='error';
+      e.error = err.message || 'Falha no cálculo do hash';
     }
-  }
+    if(!files.includes(e)) return;
+    refreshFile(e);
+    if(e.status==='done'){
+      if(e.localOnly || !e.size || e.size>VT_FILE_LIMIT_BYTES) enqueueScans([e]);
+      if(!e.localOnly) queueVt(e);
+    }
+  }));
 }
 
 const SCAN_CONCURRENCY = 2;
+// Acima do limite do ClamAV, o YARA pode mapear vários GiB do arquivo.
+const LARGE_SCAN_BYTES = 2000 * 1024 * 1024;
 const scanQueue = [];
 const queuedScanIds = new Set();
 let activeScans = 0;
+let largeScanActive = false;
 
 function pumpScanQueue(){
   while(activeScans < SCAN_CONCURRENCY && scanQueue.length){
-    const job = scanQueue.shift();
+    const index = largeScanActive ? scanQueue.findIndex(job=>job.size<=LARGE_SCAN_BYTES) : 0;
+    if(index<0) return;
+    const [job] = scanQueue.splice(index,1);
+    const large = job.size>LARGE_SCAN_BYTES;
+    if(large) largeScanActive = true;
     activeScans++;
-    scanLocal(job.id).catch(err=>console.error("scanLocal erro", err)).finally(()=>{
+    runLocalScan(job.id).catch(err=>console.error("scanLocal erro", err)).finally(()=>{
       activeScans--;
+      if(large) largeScanActive = false;
       queuedScanIds.delete(job.id);
       job.resolve();
       pumpScanQueue();
@@ -540,75 +746,86 @@ function pumpScanQueue(){
   }
 }
 
-function enqueueScan(id){
-  if(queuedScanIds.has(id)) return Promise.resolve();
-  const entry = files.find(x=>x.id===id);
-  if(!entry) return Promise.resolve();
-  if(!entry.rawFile){
-    showToast(`❌ Arquivo ${entry.name} precisa ser re-selecionado`);
-    return Promise.resolve();
+function enqueueScan(id, manual=false){
+  const file = files.find(f=>f.id===id);
+  return file ? enqueueScans([file],manual) : Promise.resolve();
+}
+
+function enqueueScans(entries, manual=false){
+  const jobs = [];
+  for(const entry of entries){
+    const {id,size} = entry;
+    if(queuedScanIds.has(id)){
+      if(manual && entry.local?.queued){
+        entry.local.manual = true;
+        entry.local.reason = 'solicitação manual';
+        refreshFile(entry);
+      }
+      continue;
+    }
+    if(!entry.rawFile && !entry.nativeToken){
+      showToast(`❌ Arquivo ${escapeHtml(entry.name)} precisa ser re-selecionado`);
+      continue;
+    }
+    if(!size || (!entry.nativeToken && size>MAX_LOCAL_UPLOAD_BYTES)){
+      entry.local = {unsupported:true, reason:!size ? 'arquivo vazio' : 'arquivo acima de 10 GiB. Use Direto do disco na janela nativa', id};
+      refreshFile(entry);
+      continue;
+    }
+    if(entry.local?.loading) continue;
+    queuedScanIds.add(id);
+    const reason = manual ? 'solicitação manual' : localScanReason(entry);
+    entry.local = {queued:true, manual, reason:size>LARGE_SCAN_BYTES ? reason+' (um scan acima de 2000 MiB por vez)' : reason, id};
+    refreshFile(entry);
+    jobs.push(new Promise(resolve=>scanQueue.push({id,size,nativeToken:entry.nativeToken,resolve})));
   }
-  if(entry.size > MAX_LOCAL_UPLOAD_BYTES){
-    entry.local = { unsupported: true, reason: 'acima de 10 GiB', id: id };
-    if(isSelecting) pendingRender = true; else render();
-    return Promise.resolve();
-  }
-  if(entry.local?.loading) return Promise.resolve();
-  queuedScanIds.add(id);
-  entry.local = { queued: true, reason: localScanReason(entry), id: id };
-  if(isSelecting) pendingRender = true; else render();
-  return new Promise(resolve=>{
-    const big = entry.size > VT_FILE_LIMIT_BYTES ? 1 : 0;
-    scanQueue.push({id, size: entry.size, big, resolve});
-    // >650 MiB fura a fila; o resto do menor para o maior.
-    scanQueue.sort((a,b)=> (b.big-a.big) || (a.size-b.size));
+  if(jobs.length){
+    scanQueue.sort(byScanPriority);
     pumpScanQueue();
+  }
+  return Promise.all(jobs);
+}
+
+function uploadForScan(entry){
+  const file = entry.rawFile;
+  const xhr = new XMLHttpRequest();
+  return new Promise((resolve, reject)=>{
+    xhr.open('POST', '/scan');
+    xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
+    xhr.onload = ()=>{
+      if(xhr.status>=200 && xhr.status<300){
+        try{ resolve(JSON.parse(xhr.responseText)); } catch(e){ reject(e); }
+      } else { reject(new Error(xhr.responseText || `HTTP ${xhr.status}`)); }
+    };
+    xhr.onerror = ()=> reject(new Error('Falha conexao com server local (rode horash.bat)'));
+    xhr.upload.onprogress = (e)=>{
+      if(e.lengthComputable){
+        entry.local.uploadProgress = e.loaded / e.total * 0.7;
+        updateRowProgress(entry);
+      }
+    };
+    xhr.upload.onload = ()=>{
+      entry.local.uploadProgress = 0.85;
+      updateRowProgress(entry);
+    };
+    xhr.onabort = ()=>reject(new Error('Upload cancelado'));
+    xhr.send(file);
   });
 }
 
-async function scanLocal(id){
-  const f = files.find(x=>x.id===id);
-  if(!f || !f.rawFile) {
-    const ff = files.find(x=>x.id===id);
-    if(!ff) return;
-    if(!ff.rawFile){ showToast(`❌ Arquivo ${ff.name} precisa ser re-selecionado`); return; }
-  }
-  const file = files.find(x=>x.id===id).rawFile;
-  if(!file) return;
+async function runLocalScan(id){
   const entry = files.find(x=>x.id===id);
-  if(entry.local?.loading) return;
-  entry.local = { loading: true, uploadProgress: 0, startTime: Date.now(), size: file.size, id: id };
-  if(isSelecting) pendingRender=true; else render();
-  const timer = setInterval(()=>{
-    if(!entry.local?.loading){ clearInterval(timer); return; }
-    if(isSelecting) updateRowProgress(id);
-    else render();
-  }, 200);
+  if(!entry || (!entry.rawFile && !entry.nativeToken) || entry.local?.loading) return;
+  entry.local = { loading: true, native: !!entry.nativeToken, uploadProgress: entry.nativeToken ? null : 0, startTime: Date.now(), size: entry.size, id };
+  refreshFile(entry);
+  const timer = setInterval(()=>updateRowProgress(entry), 200);
   try{
-    const xhr = new XMLHttpRequest();
-    const prom = new Promise((resolve, reject)=>{
-      xhr.open('POST', '/scan');
-      xhr.setRequestHeader('X-Filename', encodeURIComponent(file.name));
-      xhr.onload = ()=>{
-        if(xhr.status>=200 && xhr.status<300){
-          try{ resolve(JSON.parse(xhr.responseText)); } catch(e){ reject(e); }
-        } else { reject(new Error(xhr.responseText || `HTTP ${xhr.status}`)); }
-      };
-      xhr.onerror = ()=> reject(new Error('Falha conexao com server local (rode horash.bat)'));
-      xhr.upload.onprogress = (e)=>{
-        if(e.lengthComputable){
-          entry.local.uploadProgress = e.loaded / e.total * 0.7;
-          if(isSelecting) updateRowProgress(id); else render();
-        }
-      };
-      xhr.upload.onload = ()=>{
-        entry.local.uploadProgress = 0.85;
-        if(isSelecting) updateRowProgress(id); else render();
-      };
-      xhr.send(file);
-    });
-    const result = await prom;
+    const result = entry.nativeToken
+      ? await window.pywebview.api.scan_file(entry.nativeToken) : await uploadForScan(entry);
     clearInterval(timer);
+    if(typeof result?.complete !== 'boolean' || typeof result.infected !== 'boolean'){
+      throw new Error(result?.error || 'Resposta de scan incompleta');
+    }
     entry.local = {
       loading: false, infected: result.infected, signatures: result.signatures?.join(', '),
       summary: result.summary, clamav: result.clamav, yara: result.yara,
@@ -622,26 +839,28 @@ async function scanLocal(id){
     if(msg.includes('Failed to fetch') || msg.includes('conexao')){ msg = 'Server OFF — rode horash.bat'; }
     entry.local = { loading: false, error: msg, id: id };
   }
-  if(isSelecting) pendingRender=true; else render();
+  refreshFile(entry);
 }
 
 async function scanAllLocal(){
-  const targets = files.filter(x=>x.hash && x.rawFile);
-  await Promise.all(targets.map(f=>enqueueScan(f.id)));
+  const targets = files.filter(x=>x.hash && (x.rawFile || x.nativeToken));
+  await enqueueScans(targets, true);
 }
 
 function openVTIncognito(hash){
+  if(localOnly.checked) return;
+  const {signal} = vtSession;
   const url = `https://www.virustotal.com/gui/file/${hash}`;
   // Abre fallbackWin SINCRONAMENTE para preservar gesto (popup blocker)
   // Se server responder OK, fechamos o fallback e usamos server (Python --incognito)
   let fallbackWin = null;
   try{ fallbackWin = window.open('about:blank', '_blank'); }catch(e){ fallbackWin=null; }
   // Tenta server
-  fetch(`/open?hash=${hash}`, {method:'GET'}).then(async res=>{
+  fetch(`/open?hash=${hash}`, {signal}).then(async res=>{
     if(res.ok){
       const j=await res.json().catch(()=>({}));
       if(fallbackWin && !fallbackWin.closed) try{ fallbackWin.close(); }catch(e){}
-      showToast(`✅ Anônimo via server!<br><span style="opacity:0.7">${j.status||'ok'}</span>`);
+      showToast(`Relatório solicitado • ${escapeHtml(j.status||'ok')}`);
       navigator.clipboard.writeText(url).catch(()=>{});
     } else {
       if(fallbackWin && !fallbackWin.closed){ fallbackWin.location.href = url; }
@@ -650,6 +869,7 @@ function openVTIncognito(hash){
       showToast(`🔗 Aberto VT (fallback)`);
     }
   }).catch(()=>{
+    if(signal.aborted){ fallbackWin?.close(); return; }
     if(fallbackWin && !fallbackWin.closed){ fallbackWin.location.href = url; }
     else {
       const win2 = window.open(url, '_blank', 'noopener,noreferrer');
@@ -657,36 +877,31 @@ function openVTIncognito(hash){
     }
     navigator.clipboard.writeText(url).catch(()=>{});
   });
-  // Se fetch demorar >1.2s e fallbackWin ainda em about:blank, assume server OFF e navega
-  setTimeout(()=>{
-    try{
-      if(fallbackWin && !fallbackWin.closed && fallbackWin.location.href==='about:blank'){
-        // ainda não navegou e server não respondeu rápido, deixa para fetch resolver
-        // mas se fetch já falhou, fallback já navegou
-      }
-    }catch(e){}
-  }, 1200);
 }
 function openAllVTIncognito(){
+  if(localOnly.checked) return;
+  const {signal} = vtSession;
   // Para múltiplos, usa server sequencial (não precisa gesto) — abre via Python, não via window
   fetch(`/ping`).then(r=>{
     if(r.ok){
       (async()=>{
         for(const f of files.filter(x=>x.hash)){
-          try{ await fetch(`/open?hash=${f.hash}`); }catch(e){}
+          if(signal.aborted) return;
+          try{ await fetch(`/open?hash=${f.hash}`, {signal}); }catch(e){}
           await new Promise(rr=>setTimeout(rr, 400));
         }
-        showToast(`✅ ${files.filter(f=>f.hash).length} links em anônimo via server!`);
+        if(!signal.aborted) showToast('Relatórios solicitados ao servidor local.');
       })();
     } else { throw new Error(); }
   }).catch(()=>{
     // Fallback: precisa gesto, mas para múltiplos o browser bloqueia de qualquer jeito — copia links
+    if(signal.aborted) return;
     const hashes = files.filter(f=>f.hash).map(f=>`https://www.virustotal.com/gui/file/${f.hash}`).join('\n');
     navigator.clipboard.writeText(hashes).catch(()=>{});
     // Tenta abrir um por um com delay para não ser bloqueado
     let i=0;
     const openNext = ()=>{
-      if(i>=files.length) return;
+      if(signal.aborted || i>=files.length) return;
       const f=files.filter(x=>x.hash)[i++];
       if(f) window.open(`https://www.virustotal.com/gui/file/${f.hash}`, '_blank', 'noopener,noreferrer');
       if(i<files.length) setTimeout(openNext, 300);
@@ -695,91 +910,133 @@ function openAllVTIncognito(){
     showToast(`🔗 Server OFF — links copiados! Cole no VT.`);
   });
 }
-async function fetchVT(hash, apiKey){
-  const res = await fetch(`https://www.virustotal.com/api/v3/files/${hash}`, { headers: { 'x-apikey': apiKey } });
-  if(res.status===404){ throw new Error('Não encontrado no VT (nunca enviado)'); }
-  if(res.status===429) throw new Error('Rate limit (4/min)');
-  if(res.status===401) throw new Error('API key inválida');
-  if(!res.ok) throw new Error(`VT erro ${res.status}`);
-  const data = await res.json();
-  const a = data.data.attributes;
-  return { stats: a.last_analysis_stats, results: a.last_analysis_results, date: a.last_analysis_date };
-}
-async function scrapeVTOne(id){
-  const f = files.find(x=>x.id===id);
-  if(!f?.hash) return;
-  f.vt = { loading:true, via:'playwright' }; render();
+async function fetchVT(hash, key, signal){
+  const controller = new AbortController();
+  const abort = ()=>controller.abort();
+  signal.addEventListener('abort', abort, {once:true});
+  const timer = setTimeout(abort, 55000);
   try{
-    const res = await fetch(`/vt-scrape?hash=${f.hash}`);
-    const data = await res.json();
-    if(!res.ok || data.error && !data.stats){
-      const err = new Error(data.error || `HTTP ${res.status}`);
-      err.rateLimited = !!data.rate_limited;
-      err.retryAfter = data.retry_after;
+    const url = key ? `https://www.virustotal.com/api/v3/files/${hash}` : `/vt-scrape?hash=${hash}`;
+    const res = await fetch(url, {signal:controller.signal, headers:key ? {'x-apikey':key} : {}});
+    const data = await res.json().catch(()=>({}));
+    if(res.status===429 || data.rate_limited){
+      const delay = Number(res.headers.get('retry-after') || data.retry_after);
+      const err = new Error(data.error?.message || (typeof data.error==='string' && data.error) || 'Rate limit do VT');
+      err.rateLimited = true;
+      err.retryAfter = Number.isFinite(delay) && delay>0 ? delay : 60;
       throw err;
     }
-    if(data.stats){
-      f.vt = { loading:false, stats: data.stats, results: data.results, date: null, via:'playwright', time_ms: data.time_ms };
-      applyVtResult(f);
-    } else {
-      throw new Error(data.error||'Sem stats');
-    }
-  }catch(e){
-    const base = e.message || 'erro';
-    const msg = /API key/i.test(base) ? base : `${base}. Use API key em Config para confiável.`;
-    f.vt = { loading:false, error: msg, rateLimited: !!e.rateLimited, retryAfter: e.retryAfter };
-  }
-  render();
-}
-async function checkOne(id){
-  const f = files.find(x=>x.id===id);
-  if(!f?.hash) return;
-  const key = apiKeyInput.value.trim();
-  if(!key){ showToast('Cole API key em Config → VirusTotal'); document.querySelector('[data-tab="config"]').click(); return; }
-  f.vt = { loading:true }; render();
-  try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; applyVtResult(f); }catch(e){ f.vt = { loading:false, error: e.message, rateLimited:/rate limit/i.test(e.message), retryAfter:60 }; }
-  render();
-}
-async function checkAllViaApi(){
-  const key = apiKeyInput.value.trim();
-  if(!key){ showToast('Cole API key em Config'); document.querySelector('[data-tab="config"]').click(); return; }
-  for(const f of files.filter(x=>x.hash)){
-    f.vt = { loading:true }; render();
-    try{ const r = await fetchVT(f.hash, key); f.vt = { loading:false, stats: r.stats, results: r.results, date: r.date }; applyVtResult(f); }catch(e){
-      f.vt = { loading:false, error: e.message };
-      if(e.message.includes('Rate limit')){ render(); await new Promise(r=>setTimeout(r, 16000)); continue; }
-    }
-    render(); await new Promise(r=>setTimeout(r, 16000));
+    if(res.status===404) throw new Error('Não encontrado no VT');
+    if(res.status===401) throw new Error('API key inválida');
+    if(!res.ok || data.error) throw new Error(data.error?.message || data.error || `VT erro ${res.status}`);
+    const attrs = data.data?.attributes;
+    const result = key ? {stats:attrs?.last_analysis_stats, results:attrs?.last_analysis_results,
+      date:attrs?.last_analysis_date, via:'api'} : {...data, via:'playwright'};
+    if(!result.stats) throw new Error('VT sem resumo');
+    return result;
+  }catch(err){
+    if(err.name==='AbortError') throw new Error('Tempo de consulta ao VT esgotado');
+    throw err;
+  }finally{
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
   }
 }
 
-// Tabs
-document.querySelectorAll('.nav button').forEach(btn=>{
-  btn.addEventListener('click', ()=>{
-    document.querySelectorAll('.nav button').forEach(b=>{b.classList.remove('active'); b.setAttribute('aria-selected','false')});
-    btn.classList.add('active'); btn.setAttribute('aria-selected','true');
-    document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));
-    document.getElementById('view-'+btn.dataset.tab).classList.add('active');
+function checkOne(id){
+  if(localOnly.checked) return;
+  const file = files.find(f=>f.id===id);
+  if(!file?.hash) return;
+  const key = apiKeyInput.value.trim();
+  if(!key){ showToast('Cole API key em Config → VirusTotal'); document.querySelector('[data-tab="config"]').click(); return; }
+  return queueVt(file,key);
+}
+
+function checkAllViaApi(){
+  if(localOnly.checked) return;
+  if(!apiKeyInput.value.trim()){ showToast('Cole API key em Config'); return; }
+  return Promise.all(files.filter(f=>f.hash).map(f=>checkOne(f.id)));
+}
+
+function resetVtSession(){
+  vtSession.abort();
+  pendingVt.clear();
+  vtSession = new AbortController();
+}
+
+function updateMode(){
+  apiKeyInput.disabled = localOnly.checked;
+  modeHint.textContent = localOnly.checked
+    ? 'Sem consultas ao VirusTotal. O arquivo é analisado neste computador.'
+    : 'O SHA-256 será consultado no VirusTotal. O arquivo fica neste computador.';
+  if(localOnly.checked){
+    const pending = files.filter(f=>f.pendingQueries || f.status==='hashing');
+    resetVtSession();
+    for(const f of pending){
+      f.localOnly = true;
+      if(f.vt?.loading) f.vt = null;
+    }
+    enqueueScans(pending.filter(f=>f.hash && (!f.local || f.local.skipped)));
+  }
+  render();
+}
+localOnly.addEventListener('change', updateMode);
+
+const tabs = document.querySelectorAll('.nav [data-tab]');
+for(const tab of tabs){
+  tab.addEventListener('click', ()=>{
+    for(const item of tabs){
+      const active = tab===item;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', active);
+      document.getElementById('view-'+item.dataset.tab).classList.toggle('active', active);
+    }
   });
-});
-// Help modal
+}
+
 const helpModal = document.getElementById('helpModal');
-document.getElementById('helpBtn').addEventListener('click', ()=>{ helpModal.classList.add('open'); helpModal.setAttribute('aria-hidden','false'); });
-document.getElementById('closeHelp').addEventListener('click', ()=>{ helpModal.classList.remove('open'); helpModal.setAttribute('aria-hidden','true'); });
-helpModal.addEventListener('click', (e)=>{ if(e.target===helpModal){ helpModal.classList.remove('open'); }});
-document.addEventListener('keydown', (e)=>{ if(e.key==='Escape' && helpModal.classList.contains('open')) helpModal.classList.remove('open'); });
+const helpButton = document.getElementById('helpBtn');
+const closeHelp = document.getElementById('closeHelp');
+function toggleHelp(open){
+  helpModal.classList.toggle('open', open);
+  helpModal.setAttribute('aria-hidden', !open);
+  document.querySelector('.container').inert = open;
+  (open ? closeHelp : helpButton).focus();
+}
+helpButton.addEventListener('click', ()=>toggleHelp(true));
+closeHelp.addEventListener('click', ()=>toggleHelp(false));
+helpModal.addEventListener('click', e=>{ if(e.target===helpModal) toggleHelp(false); });
+document.addEventListener('keydown', e=>{
+  if(e.key==='Escape' && helpModal.classList.contains('open')) toggleHelp(false);
+});
 
 // Events
 pickBtn.addEventListener('click', ()=>fileInput.click());
 dropZone.addEventListener('click', (e)=>{
   if(e.target===dropZone || e.target.closest('.drop-icon') || e.target.closest('.title') || e.target.closest('.subtitle')) fileInput.click();
 });
-dropZone.addEventListener('keydown', (e)=>{ if(e.key==='Enter'||e.key===' ') { e.preventDefault(); fileInput.click(); }});
+dropZone.addEventListener('keydown', (e)=>{ if(e.target===dropZone && (e.key==='Enter'||e.key===' ')) { e.preventDefault(); fileInput.click(); }});
 fileInput.addEventListener('change', ()=>{ if(fileInput.files.length){ addFiles(fileInput.files); fileInput.value=''; }});
 ['dragenter','dragover'].forEach(ev=>dropZone.addEventListener(ev, e=>{ e.preventDefault(); dropZone.classList.add('dragover'); }));
 ['dragleave','drop'].forEach(ev=>dropZone.addEventListener(ev, e=>{ e.preventDefault(); dropZone.classList.remove('dragover'); }));
 dropZone.addEventListener('drop', e=>{ if(e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
-clearBtn.addEventListener('click', ()=>{ files=[]; selectedId=null; render(); });
+function clearSession(){
+  trayGeneration++;
+  hashPool.clear();
+  releaseNative(files.map(f=>f.nativeToken).filter(Boolean));
+  resetVtSession();
+  for(const job of scanQueue.splice(0)){
+    queuedScanIds.delete(job.id);
+    job.resolve();
+  }
+  files=[];
+  selectedId=null;
+  changedFiles.clear();
+}
+clearBtn.addEventListener('click', ()=>{
+  clearSession();
+  render();
+});
 copyAllBtn.addEventListener('click', async ()=>{
   const text = files.filter(f=>f.hash).map(f=>`${f.name}  ${f.hash}`).join('\n');
   await navigator.clipboard.writeText(text);
@@ -788,7 +1045,7 @@ copyAllBtn.addEventListener('click', async ()=>{
 openAllVtBtn.addEventListener('click', openAllVTIncognito);
 checkAllApiBtn.addEventListener('click', checkAllViaApi);
 scanAllLocalBtn.addEventListener('click', scanAllLocal);
-window.scanLocal = enqueueScan;
+window.scanLocal = id => enqueueScan(id, true);
 window.scanAllLocal = scanAllLocal;
 window.copyHash = async (hash, btn)=>{
   await navigator.clipboard.writeText(hash);
@@ -804,7 +1061,7 @@ async function checkServerStatus(){
   try{
     const res = await fetch(`/ping`, { method: 'GET' });
     if(res.ok){
-      txt.textContent = 'Servidor ON — VT anonimo e Scan Local ativos';
+      txt.textContent = 'Servidor local conectado';
       dot.classList.add('on'); dot.classList.remove('off');
     } else { throw new Error(); }
   }catch(e){
@@ -818,15 +1075,23 @@ async function checkLocalHealth(){
     const res = await fetch(`/health/scan`);
     if(!res.ok) throw new Error();
     const j = await res.json();
-    const clam = j.clamav_available ? '✅ ClamAV OK' : '❌ ClamAV OFF';
-    const yara = j.yara_available ? (j.yara_rules_available ? '✅ YARA OK' : '⚠️ YARA sem regras') : '❌ YARA OFF';
-    localHealthEl.textContent = `${clam} • ${yara} — Scan Local sempre ativo`;
-    localHealthEl.style.color = (j.clamav_available || j.yara_available) ? 'var(--accent)' : 'var(--red)';
+    const version = j.clamav_version ? ' '+j.clamav_version : '';
+    const clam = j.clamav_outdated ? `⚠️ Atualize o ClamAV${version}`
+      : !j.clamav_available ? '❌ ClamAV OFF'
+      : !j.clamav_daily_mtime ? '⚠️ Verifique o banco ClamAV'
+      : `✅ ClamAV${version} OK`;
+    const ready = j.clamav_available && !j.clamav_outdated && j.clamav_daily_mtime && j.yara_available && j.yara_rules_available;
+    const health = ready ? 'on' : (j.clamav_available || j.yara_available ? 'warn' : 'off');
+    const yaraVersion = j.yara_version ? ' '+j.yara_version : '';
+    const yara = !j.yara_available ? '❌ YARA OFF' : j.yara_rules_available ? `✅ YARA${yaraVersion} OK` : '⚠️ YARA sem regras';
+    localHealthEl.textContent = `${clam} • ${yara}`;
+    localHealthEl.style.color = health==='on' ? 'var(--accent)' : health==='warn' ? 'var(--yellow)' : 'var(--red)';
     if(localHealthText){
       const db = j.clamav_db ? `DB: ${j.clamav_db}` : '';
       localHealthText.textContent = `${clam} • ${yara}`;
-      localHealthDetail.textContent = db;
-      localDot.className = 'status-dot ' + ((j.clamav_available||j.yara_available)?'on':'off');
+      const daily = j.clamav_daily_mtime ? new Date(j.clamav_daily_mtime*1000).toLocaleString('pt-BR') : 'não localizado';
+      localHealthDetail.textContent = db ? `${db} • Arquivo daily modificado em ${daily}` : '';
+      localDot.className = 'status-dot ' + health;
     }
   }catch(e){
     localHealthEl.textContent = '⚠️ Scan Local OFF — rode horash.bat';
@@ -837,5 +1102,5 @@ async function checkLocalHealth(){
 checkServerStatus(); checkLocalHealth();
 setInterval(checkServerStatus, 5000);
 setInterval(checkLocalHealth, 7000);
-window.addEventListener('beforeunload', ()=>{ files=[]; selectedId=null; if(apiKeyInput) apiKeyInput.value=''; });
-window.addEventListener('paste', e=>{ const fs=e.clipboardData?.files; if(fs?.length) addFiles(fs); });
+window.addEventListener('beforeunload', ()=>{ clearSession(); apiKeyInput.value=''; });
+window.addEventListener('paste', e=>{ if(e.target===apiKeyInput || helpModal.classList.contains('open')) return; const fs=e.clipboardData?.files; if(fs?.length) addFiles(fs); });

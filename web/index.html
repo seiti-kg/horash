@@ -10,6 +10,8 @@
 <link rel="apple-touch-icon" href="favicon.png">
 <link rel="stylesheet" href="style.css">
 <script src="sha256.min.js"></script>
+<script src="hash-worker.js"></script>
+<script src="hash-pool.js"></script>
 </head>
 <body>
 <div class="container">
@@ -31,18 +33,25 @@
 
   <!-- BANDEJA VIEW -->
   <div class="view active" id="view-bandeja">
+    <div class="scan-mode">
+      <label><input type="checkbox" id="localOnly" autocomplete="off"> Somente local</label>
+      <span id="modeHint" class="hint">O SHA-256 será consultado no VirusTotal. O arquivo fica neste computador.</span>
+    </div>
     <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="Arraste arquivos">
       <input type="file" id="fileInput" multiple>
       <div class="drop-icon">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 16V4"/><path d="M8 8l4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
       </div>
       <p class="title">Arraste arquivos</p>
-      <p class="subtitle">múltiplos · streaming 4MB · clique ou Ctrl+V</p>
-      <button class="btn-pick" type="button" id="pickBtn">Selecionar</button>
+      <p class="subtitle">múltiplos · streaming 4 MiB · clique ou Ctrl+V</p>
+      <div class="pick-actions">
+        <button class="btn-pick" type="button" id="pickBtn">Selecionar</button>
+        <button class="btn-pick" type="button" id="nativePick" title="Sem cópia temporária, inclusive acima de 10 GiB" hidden>Direto do disco</button>
+      </div>
     </div>
 
     <div class="toolbar">
-      <div class="count" id="count">Nenhum arquivo na custódia</div>
+      <div class="count" id="count">Nenhum arquivo na bandeja</div>
       <div class="actions">
         <button class="btn" id="copyAllBtn" disabled>Copiar hashes</button>
         <button class="btn" id="openAllVtBtn" disabled>Abrir VT</button>
@@ -51,6 +60,7 @@
         <button class="btn btn-danger" id="clearBtn" disabled>Limpar</button>
       </div>
     </div>
+    <progress id="batchProgress" class="batch-progress" aria-label="Arquivos finalizados" hidden></progress>
     <div class="hint" id="localHealth" style="margin-top:8px">Verificando ClamAV+YARA…</div>
 
     <div class="workspace">
@@ -66,7 +76,7 @@
             </tr>
           </thead>
           <tbody id="tbody">
-            <tr><td colspan="5"><div class="empty-state"><span>⬢</span><b>Bandeja vazia</b>Solte arquivos acima. Hash local + VT + ClamAV/YARA. Fechar limpa tudo.<br><span style="font-family:ui-monospace,Consolas,monospace;font-size:11px;color:var(--muted);margin-top:8px;display:inline-block;border:1px dashed var(--border);padding:4px 8px;border-radius:999px">01 Hash → 02 Verify → 03 Scan</span></div></td></tr>
+            <tr><td colspan="5"><div class="empty-state"><span>⬢</span><b>Bandeja vazia</b>Selecione ou solte arquivos para começar.</div></td></tr>
           </tbody>
         </table>
       </div>
@@ -87,8 +97,8 @@
       <div class="config-card">
         <h3>VirusTotal API</h3>
         <label for="apiKey">API Key</label>
-        <input type="password" id="apiKey" placeholder="vazio = modo link" autocomplete="off" spellcheck="false">
-        <div class="hint">Ao soltar um arquivo, o hash é consultado automaticamente, em qualquer tamanho: com key via API (<strong>X / N</strong> na tabela), sem key via Playwright no site do VT. O scan local envia até <code>10 GiB</code>; acima disso resta a consulta por hash. <a href="https://www.virustotal.com/gui/join-us" target="_blank">Pegar key grátis</a> · 4 req/min.</div>
+        <input type="password" id="apiKey" placeholder="Sem chave, a consulta usa o site do VT" autocomplete="off" spellcheck="false">
+        <div class="hint">Com uma chave, as consultas usam a API. Sem chave, usam o site via Playwright. A opção <strong>Somente local</strong> na bandeja desativa as consultas ao VirusTotal. <a href="https://www.virustotal.com/gui/join-us" target="_blank" rel="noopener noreferrer">Obter chave</a> · API pública de 4 consultas/min e 500/dia.</div>
         <div class="status-line" id="serverStatus" style="margin-top:12px">
           <span class="status-dot" id="serverDot"></span>
           <span id="serverStatusText">Verificando servidor…</span>
@@ -96,7 +106,7 @@
       </div>
       <div class="config-card">
         <h3>Scan Local</h3>
-        <div class="config-desc">ClamAV (até 2GB) + YARA, usado quando o VT não tem resultado. Acima de 2GB o ClamAV é ignorado e o resultado fica <strong>parcial</strong>; acima de 10GiB o app não envia o arquivo para o scan local.</div>
+        <div class="config-desc">A janela nativa permite analisar arquivos locais acima de 10 GiB com <strong>Direto do disco</strong>. O limite do ClamAV é 2000 MiB. Com apenas o YARA, a cobertura fica <strong>parcial</strong>.</div>
         <div class="status-line" id="localHealthBox">
           <span class="status-dot" id="localDot"></span>
           <span id="localHealthText">Verificando…</span>
@@ -106,11 +116,19 @@
       </div>
     </div>
     <div class="config-card" style="margin-top:14px">
+      <h3>Hash local</h3>
+      <label for="hashLimit">Arquivos processados ao mesmo tempo</label>
+      <select id="hashLimit" autocomplete="off">
+        <option value="1">1 arquivo · menor uso de recursos</option>
+        <option value="2">2 arquivos · processamento paralelo</option>
+      </select>
+      <div class="hint">Vale para todos os lotes desta sessão. Use dois em discos rápidos. Reduzir o limite preserva os cálculos em andamento.</div>
+    </div>
+    <div class="config-card" style="margin-top:14px">
       <h3>Privacidade &amp; limites</h3>
       <div class="config-desc">
-        • Hash <code>streaming 4MB</code> gerado localmente; o hash (não o arquivo) é enviado ao VT na consulta. Sem <code>localStorage</code>, <code>beforeunload: purge</code>.<br>
-        • VT só tem resultado se alguém já enviou; arquivo novo → <code>404 / No comments</code> é normal. A consulta é sempre por hash, inclusive acima de 650MB.<br>
-        • <code>horash.bat</code> inicia o app via <code>python.exe</code> assinado (bypass do Smart App Control); o botão <code>VT anônimo</code> abre o navegador em <code>--incognito</code> real.
+        A bandeja e a chave da API ficam em memória até o fechamento da página. O modo automático consulta apenas o SHA-256 no VirusTotal. Para evitar o envio do hash, marque <strong>Somente local</strong> antes de adicionar arquivos.<br>
+        A dispensa automática exige um arquivo de até 650 MiB, relatório coerente dos últimos 30 dias, zero detecções e pelo menos 10 análises válidas que cubram 80% ou mais dos motores listados.
       </div>
     </div>
   </div>
@@ -125,13 +143,14 @@
     </div>
     <div class="modal-body">
       <h4>01 — Hash local</h4>
-      <p>Arraste arquivos para a bandeja. O hash <code>SHA-256</code> é gerado no seu dispositivo com <code>streaming 4MB</code> (<code>&lt;50MB</code> via <code>WebCrypto</code>, <code>&ge;50MB</code> via <code>js-sha256</code>) — funciona para GBs sem estourar RAM. O arquivo não sai do PC; apenas o hash vai ao VT. Clique em uma linha para abrir o painel com hash completo, resultados e ações.</p>
-      <h4>02 — Verify no VirusTotal</h4>
-      <p>O hash é consultado automaticamente em qualquer tamanho — com API key mostra <code>X / N</code> na tabela; sem key usa Playwright no site do VT. O botão <code>VT anônimo</code> abre o relatório em aba anônima via <code>server.py</code>.</p>
+      <p>Arraste arquivos para a bandeja. O hash <code>SHA-256</code> é gerado no seu dispositivo com <code>streaming 4 MiB</code> (<code>&lt;50 MiB</code> via <code>WebCrypto</code>, <code>&ge;50 MiB</code> via <code>js-sha256</code>) — funciona para GBs sem estourar RAM. O arquivo não sai do PC; apenas o hash vai ao VT. Clique em uma linha para abrir o painel com hash completo, resultados e ações.</p>
+      <h4>02 — Consulta ao VirusTotal</h4>
+      <p>O modo automático envia o hash ao VirusTotal via API ou pelo site. Marque <strong>Somente local</strong> antes de adicionar arquivos para trabalhar sem consultas externas.</p>
       <h4>03 — Scan local</h4>
-      <p>O app envia até <code>10 GiB</code> para <code>POST /scan</code> local e roda <code>ClamAV (até 2000MB)</code> + <code>YARA</code>. Resultado <code>✓ Limpo</code>, <code>⛔ Infectado</code> ou <code>⚠️ Parcial</code> quando um engine falha/é ignorado. Acima de 2GB o ClamAV não roda; acima de 10GiB o arquivo não é enviado. Temp deletado após o scan.</p>
+      <p>Na janela nativa, use <strong>Direto do disco</strong> para ler arquivos locais sem cópia temporária, inclusive acima de 10 GiB. O conteúdo é conferido outra vez antes do scan. Se mudar, selecione o arquivo novamente. Ao arrastar, colar ou usar <strong>Selecionar</strong>, o limite do scan é 10 GiB.</p>
+      <p>YARA e ClamAV (até 2000 MiB) analisam o arquivo. A cobertura é parcial quando um motor falha ou é ignorado. Até 650 MiB, a dispensa exige relatório do VT com ao menos 10 análises válidas, cobertura de 80% ou mais, zero detecções, detalhes coerentes e idade de até 30 dias. O pedido manual permanece na fila.</p>
       <h4>Privacidade</h4>
-      <p>Sem <code>localStorage</code>, sem cookies. Fechar a aba limpa <code>files</code> e <code>apiKey</code>. Para anônimo real, rode <code>horash.bat</code>.</p>
+      <p>Fechar a aba limpa a bandeja e a chave da API. O VirusTotal recebe o hash e pode identificar o IP da consulta.</p>
     </div>
   </div>
 </div>

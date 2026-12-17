@@ -6,19 +6,23 @@
 
 O horash é um app local de usuário único. O servidor HTTP não tem autenticação e roda em loopback (porta preferida 8765, com fallback efêmero); qualquer processo ou usuário local consegue chamá-lo. As defesas de `Host`/`Origin`/`Sec-Fetch-Site` existem para impedir que uma página web aberta no navegador faça requests cross-site para o servidor local (CSRF/DNS rebinding), não para conter malware local.
 
-O app não é um sandbox: ClamAV e YARA recebem o arquivo temporário e o processo do app tem acesso ao disco do usuário.
+O app não é um sandbox: ClamAV e YARA recebem o arquivo temporário ou o original selecionado no diálogo nativo e o processo do app tem acesso ao disco do usuário.
 
 ## Fluxo de dados
 
 | Dado | Para onde vai |
 |---|---|
-| Bytes do arquivo | Ficam na máquina. Vão para o servidor local (`127.0.0.1`) e para `clamscan`/`yara`. |
-| SHA-256 | Vai ao VirusTotal na consulta por hash (API ou site via Playwright). |
+| Bytes do arquivo | Ficam na máquina. O fluxo de upload usa loopback. O fluxo direto lê o original com os motores locais. |
+| SHA-256 | Fica local em **Somente local**. No modo automático, vai ao VirusTotal por API ou site. Ativar o modo local não desfaz envios anteriores. |
 | API key do VT | Vai direto do navegador para `virustotal.com`; o servidor local não a recebe. |
 | Stats do VT | Voltam para a UI; não são persistidos. |
 | Telemetria | Nenhuma. |
 
 O horash **não** faz upload do arquivo ao VirusTotal. A consulta é sempre por hash. Se o hash não existe no VT, não há resultado.
+
+## Seleção nativa
+
+Na janela WebView2, `window.expose` disponibiliza cinco operações de seleção, hash, progresso, scan e liberação. O diálogo do Windows fornece os caminhos. O JavaScript recebe nome, tamanho e identificador aleatório de sessão. As operações conferem a URL da janela. A ponte recusa caminhos de rede, arquivos alterados e identificadores desconhecidos. A leitura bloqueia alterações e a conferência de SHA-256 antecede o scan. Limpar ou recarregar descarta as seleções. O servidor HTTP não recebe caminhos livres.
 
 ## Servidor local
 
@@ -78,11 +82,7 @@ O modo privado evita histórico/cookies locais, mas não esconde a consulta do V
 
 ## Scrape sem API key
 
-Sem key, o servidor usa Playwright com Chromium headless para abrir o site do VT:
-
-- flags `--no-sandbox`, `--disable-blink-features=AutomationControlled`, `--disable-dev-shm-usage`;
-- user-agent de Chrome, viewport e locale fixos;
-- interceptação das respostas de API do próprio site.
+No modo automático sem chave, o servidor abre o site em Chromium headless com sandbox habilitado, identificação padrão do navegador e uma sessão nova. O scraper lê o resumo, a data da análise e as respostas dos motores quando disponíveis.
 
 A consulta sai da sua máquina para o VT normalmente. Cloudflare pode bloquear; o modo não é garantido.
 
@@ -91,20 +91,19 @@ A consulta sai da sua máquina para o VT normalmente. Cloudflare pode bloquear; 
 O `install.ps1` e o `bootstrap.ps1` baixam de:
 
 - `github.com/seiti-kg/horash` (código e scripts);
-- `github.com/Cisco-Talos/clamav` / `clamav.net` (ClamAV 1.5.4, SHA-256 conferido);
-- `github.com/YARAHQ/yara-forge` (regras; SHA-256 quando o GitHub informa o digest);
-- `python.org` ou `winget` (Python, se necessário);
+- `github.com/Cisco-Talos/clamav` / `clamav.net` (ClamAV 1.5.5, SHA-256 conferido);
+- `github.com/VirusTotal/yara` (YARA 4.6.0, SHA-256 fixado no instalador);
+- `github.com/YARAHQ/yara-forge` (regras, SHA-256 exigido);
+- `winget` (Python, se necessário);
 - PyPI (`requirements.txt`);
 - CDN do Playwright (Chromium).
 
-O código é baixado do branch `main`, não de uma tag assinada. Para ambientes sensíveis, audite o commit e faça um checkout fixo em vez de usar `irm | iex`.
-
-Não há assinatura de código. O `horash.bat` existe para contornar o Smart App Control chamando um `python.exe` assinado; isso não torna o código do app assinado.
+O script do branch baixa `main`. Nas próximas releases o workflow fixa a tag, o commit e o SHA-256 do ZIP no instalador publicado. A verificação detecta alteração do pacote em relação ao instalador. A confiança inicial depende da origem do script. Audite a origem e o commit antes da execução. O aplicativo e os scripts não possuem assinatura de código.
 
 ## Boas práticas
 
-- Use API key do VT em vez de scrape quando precisar de resultado confiável.
-- Rode `freshclam` periodicamente.
-- Não trate “Limpo” como garantia: cobertura parcial é explícita, mas dois engines não cobrem tudo.
-- Se o arquivo for sensível, lembre que o hash é enviado ao VT e que o temporário pode ficar em `%TEMP%` após uma queda.
-- Feche a bandeja ao terminar; não há persistência intencional.
+- Escolha **Somente local** antes de inserir arquivos sensíveis. O hash já consultado não pode ser retirado do VT.
+- Use uma API key quando precisar de consultas externas mais previsíveis.
+- Atualize o banco com `freshclam` e revise também a versão dos executáveis.
+- O veredito **Limpo** descreve o resultado dos motores. Ainda pode haver ameaças desconhecidas.
+- Feche a bandeja ao terminar. Uma queda do processo pode deixar temporários em disco.

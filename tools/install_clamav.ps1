@@ -1,121 +1,142 @@
-# install_clamav.ps1 - instala ClamAV Windows para horash
-# Baixa o zip oficial do GitHub, confere SHA-256 e preserva o banco existente.
-# Uso: powershell -ExecutionPolicy Bypass -File tools/install_clamav.ps1
+# install_clamav.ps1 - instala ou atualiza os executaveis sem apagar banco e configs.
+# O pacote local opcional passa pela mesma verificacao do download.
+param(
+    [string]$PackagePath,
+    [switch]$SkipFreshclam
+)
 
 $ErrorActionPreference = "Stop"
-$clamavVersion = "1.5.4"
-$clamavSha256 = "0d9e0228b2674137ea1a2853566c98a0278ad52ab2582c3d6dbd75373848c395"
+$ProgressPreference = "SilentlyContinue"
+$clamavVersion = "1.5.5"
+# Digest do asset clamav-1.5.5.win.x64.zip em Cisco-Talos/clamav, tag clamav-1.5.5.
+$clamavSha256 = "90169f5e551010bfbd0208b50d9b2fa8988ef396cccbd46b0cc8cae03e22a4a4"
+$asset = "clamav-$clamavVersion.win.x64.zip"
 $urls = @(
-    "https://github.com/Cisco-Talos/clamav/releases/download/clamav-$clamavVersion/clamav-$clamavVersion.win.x64.zip",
-    "https://www.clamav.net/downloads/production/clamav-$clamavVersion.win.x64.zip"
+    "https://github.com/Cisco-Talos/clamav/releases/download/clamav-$clamavVersion/$asset",
+    "https://www.clamav.net/downloads/production/$asset"
 )
-$toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$projectRoot = Split-Path -Parent $toolsDir
+$projectRoot = Split-Path -Parent $PSScriptRoot
 $destDir = Join-Path $projectRoot "clamav"
 $dbDir = Join-Path $destDir "db"
-$zipPath = Join-Path $env:TEMP "clamav-$clamavVersion.zip"
-$tmpExtract = Join-Path $env:TEMP ("clamav-extract-" + [guid]::NewGuid().ToString("N"))
 
-Write-Host "[*] ClamAV $clamavVersion"
-Write-Host "[*] Destino: $destDir"
+function Assert-HorashClamPackage($Path) {
+    $actualHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if ($actualHash -ne $clamavSha256) {
+        throw "Checksum SHA-256 do ClamAV nao confere (esperado $clamavSha256, obtido $actualHash)."
+    }
+}
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+function Assert-HorashClamRuntime($Folder) {
+    foreach ($name in @("clamscan.exe", "clamd.exe", "clamdscan.exe", "freshclam.exe", "libclamav.dll")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $Folder $name) -PathType Leaf)) {
+            throw "ClamAV incompleto: $name ausente."
+        }
+    }
+    $version = & (Join-Path $Folder "clamscan.exe") --version
+    if ($LASTEXITCODE -ne 0 -or ($version -split "/")[0].Trim() -ne "ClamAV $clamavVersion") {
+        throw "Versao inesperada do clamscan: $version"
+    }
+}
 
-# Baixa e valida ANTES de tocar na instalacao existente.
-$downloaded = $false
-foreach ($url in $urls) {
-    Write-Host "[*] Baixando $url ..."
+function Install-HorashClamRuntime($Source, $Target, $Backup) {
+    # Todos os arquivos ficam no mesmo volume. Movemos so itens do pacote.
+    # O banco, os arquivos de configuracao existentes e os logs nao sao tocados.
+    $items = Get-ChildItem -LiteralPath $Source -Force | Where-Object {
+        $_.Extension -notin @(".pdb", ".lib") -and $_.Name -notin @("db", "include", "UserManual")
+    }
+    $installed = @()
     try {
-        if (Test-Path $zipPath) { Remove-Item $zipPath -Force -ErrorAction SilentlyContinue }
-        Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing -TimeoutSec 300
-        if ((Test-Path $zipPath) -and ((Get-Item $zipPath).Length -gt 100MB)) {
-            $downloaded = $true
-            break
+        foreach ($item in $items) {
+            $old = Join-Path $Target $item.Name
+            if (Test-Path -LiteralPath $old) {
+                Move-Item -LiteralPath $old -Destination $Backup
+            }
         }
-        Write-Host "[!] arquivo baixado invalido/tamanho inesperado" -ForegroundColor Yellow
+        foreach ($item in $items) {
+            Move-Item -LiteralPath $item.FullName -Destination $Target
+            $installed += $item.Name
+        }
+        Assert-HorashClamRuntime $Target
     } catch {
-        Write-Host "[!] falha: $($_.Exception.Message)" -ForegroundColor Yellow
+        $failure = $_
+        foreach ($name in $installed) {
+            Move-Item -LiteralPath (Join-Path $Target $name) -Destination $Source
+        }
+        Get-ChildItem -LiteralPath $Backup -Force | ForEach-Object {
+            Move-Item -LiteralPath $_.FullName -Destination $Target
+        }
+        throw $failure
     }
 }
-if (-not $downloaded) {
-    throw "Nao foi possivel baixar o ClamAV. Verifique a rede/proxy e tente novamente."
-}
 
-$actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLower()
-if ($actualHash -ne $clamavSha256) {
-    Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-    throw "Checksum SHA-256 do ClamAV nao confere (esperado $clamavSha256, obtido $actualHash)."
-}
-Write-Host "[*] checksum SHA256 ok"
-
-Write-Host "[*] Extraindo..."
-Expand-Archive -LiteralPath $zipPath -DestinationPath $tmpExtract -Force
-$clamscan = Get-ChildItem -Path $tmpExtract -Recurse -Filter "clamscan.exe" | Select-Object -First 1
-if (-not $clamscan) {
-    throw "O zip baixado nao contem clamscan.exe."
-}
-$sourceRoot = $clamscan.Directory.FullName
-
-# Preserva o banco antigo; substitui apenas binarios/configs.
-if (Test-Path $destDir) {
-    Write-Host "[*] Atualizando binarios (banco existente preservado)..."
-    Get-ChildItem $destDir -Force | Where-Object { $_.Name -ne "db" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-}
-New-Item -ItemType Directory -Force -Path $destDir | Out-Null
-New-Item -ItemType Directory -Force -Path $dbDir | Out-Null
-Copy-Item -Path (Join-Path $sourceRoot "*") -Destination $destDir -Recurse -Force
-
-# Debug symbols, bibliotecas estaticas e manuais nao sao necessarios em runtime.
-Get-ChildItem $destDir -Recurse -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Extension -in @(".pdb", ".lib") } |
-    Remove-Item -Force -ErrorAction SilentlyContinue
-foreach ($extra in @("UserManual", "include")) {
-    Remove-Item (Join-Path $destDir $extra) -Recurse -Force -ErrorAction SilentlyContinue
-}
-
-# Copia exemplo de conf, se ainda nao existir.
-if (Test-Path (Join-Path $destDir "conf_examples\clamd.conf.sample")) {
-    if (-not (Test-Path (Join-Path $destDir "clamd.conf"))) {
-        Copy-Item (Join-Path $destDir "conf_examples\clamd.conf.sample") (Join-Path $destDir "clamd.conf") -Force
-        (Get-Content (Join-Path $destDir "clamd.conf")) -replace 'Example', '#Example' | Set-Content (Join-Path $destDir "clamd.conf")
+Write-Host "[*] ClamAV $clamavVersion em $destDir"
+$workName = ".clamav-stage-" + [guid]::NewGuid().ToString("N")
+$work = Join-Path $projectRoot $workName
+$backup = Join-Path $work "previous"
+$lock = [IO.FileStream]::new((Join-Path $projectRoot ".clamav-install.lock"),
+    [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None,
+    4096, [IO.FileOptions]::DeleteOnClose)
+$committed = $false
+try {
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $zip = Join-Path $work $asset
+    if ($PackagePath) {
+        Copy-Item -LiteralPath $PackagePath -Destination $zip
+        Assert-HorashClamPackage $zip
+    } else {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        foreach ($url in $urls) {
+            Write-Host "[*] Baixando $url ..."
+            try {
+                Invoke-WebRequest -Uri $url -OutFile $zip -UseBasicParsing -TimeoutSec 300
+                Assert-HorashClamPackage $zip
+                break
+            } catch {
+                if ($url -eq $urls[-1]) { throw }
+                Write-Warning "Falha no primeiro download. Tentando o espelho oficial. $_"
+            }
+        }
     }
-    if (-not (Test-Path (Join-Path $destDir "freshclam.conf"))) {
-        Copy-Item (Join-Path $destDir "conf_examples\freshclam.conf.sample") (Join-Path $destDir "freshclam.conf") -Force
-        (Get-Content (Join-Path $destDir "freshclam.conf")) -replace 'Example', '#Example' | Set-Content (Join-Path $destDir "freshclam.conf")
+    Write-Host "[*] SHA-256 confirmado. Extraindo pacote..."
+    Expand-Archive -LiteralPath $zip -DestinationPath $work -Force
+    $source = Join-Path $work "clamav-$clamavVersion.win.x64"
+    Assert-HorashClamRuntime $source
+    foreach ($conf in @("clamd.conf", "freshclam.conf")) {
+        if (-not (Test-Path -LiteralPath (Join-Path $destDir $conf))) {
+            $sample = Join-Path $source "conf_examples\$conf.sample"
+            (Get-Content -LiteralPath $sample) -replace '^Example$', '#Example' |
+                Set-Content -LiteralPath (Join-Path $source $conf) -Encoding ASCII
+        }
     }
-    foreach ($conf in @("freshclam.conf", "clamd.conf")) {
-        $confPath = Join-Path $destDir $conf
-        if (-not (Select-String -Path $confPath -Pattern "DatabaseDirectory" -Quiet -ErrorAction SilentlyContinue)) {
-            Add-Content $confPath "DatabaseDirectory $dbDir"
+    New-Item -ItemType Directory -Path $backup | Out-Null
+    New-Item -ItemType Directory -Path $dbDir -Force | Out-Null
+    Install-HorashClamRuntime $source $destDir $backup
+    $committed = $true
+    Write-Host "[*] ClamAV $clamavVersion instalado."
+
+    if (-not $SkipFreshclam) {
+        try {
+            & (Join-Path $destDir "freshclam.exe") --datadir="$dbDir"
+            if ($LASTEXITCODE -ne 0) { throw "freshclam retornou $LASTEXITCODE" }
+        } catch {
+            Write-Warning "Falha ao atualizar assinaturas. Verifique o banco existente. $_"
+        }
+    }
+    foreach ($name in @("main", "daily")) {
+        if (-not ((Test-Path -LiteralPath (Join-Path $dbDir "$name.cvd") -PathType Leaf) -or
+                  (Test-Path -LiteralPath (Join-Path $dbDir "$name.cld") -PathType Leaf))) {
+            throw "Banco incompleto ($name). Execute $destDir\freshclam.exe --datadir=`"$dbDir`"."
+        }
+    }
+} finally {
+    $lock.Dispose()
+    if (-not $committed -and (Test-Path -LiteralPath $backup) -and
+        (Get-ChildItem -LiteralPath $backup -Force)) {
+        Write-Warning "Restauracao incompleta. Arquivos originais preservados em $backup"
+    } elseif (Test-Path -LiteralPath $work) {
+        $resolved = (Resolve-Path -LiteralPath $work).Path
+        if ((Split-Path -Parent $resolved) -eq $projectRoot -and (Split-Path -Leaf $resolved) -eq $workName) {
+            try { Remove-Item -LiteralPath $resolved -Recurse -Force } catch { Write-Warning "Limpeza incompleta em $resolved. $_" }
         }
     }
 }
-
-Write-Host "[*] Atualizando assinaturas (freshclam)..."
-$oldPath = $env:PATH
-$env:PATH = "$destDir;$env:PATH"
-try {
-    & (Join-Path $destDir "freshclam.exe") --datadir="$dbDir"
-} catch {
-    Write-Host "[!] freshclam falhou; se ja havia banco, ele foi preservado." -ForegroundColor Yellow
-    Write-Host "    rode manualmente: $destDir\freshclam.exe --datadir=`"$dbDir`""
-} finally {
-    $env:PATH = $oldPath
-}
-
-$dbOk = (Test-Path (Join-Path $dbDir "main.cvd")) -or (Test-Path (Join-Path $dbDir "main.cld")) -or
-        (Test-Path (Join-Path $dbDir "daily.cvd")) -or (Test-Path (Join-Path $dbDir "daily.cld"))
-if (-not $dbOk) {
-    Write-Host "[!] banco do ClamAV ausente; o ClamAV vai aparecer como indisponivel ate rodar freshclam." -ForegroundColor Yellow
-}
-
-Write-Host "[*] Limpando temp..."
-Remove-Item $zipPath -Force -ErrorAction SilentlyContinue
-Remove-Item -Recurse -Force $tmpExtract -ErrorAction SilentlyContinue
-
-Write-Host "[*] ClamAV instalado em $destDir"
-Write-Host "[*] Teste: $destDir\clamscan.exe --version"
-& (Join-Path $destDir "clamscan.exe") --version
-
-Write-Host "[*] Pronto! O server detecta automaticamente em clamav/db"
-Write-Host "[*] Para atualizar assinaturas: $destDir\freshclam.exe --datadir=`"$dbDir`""

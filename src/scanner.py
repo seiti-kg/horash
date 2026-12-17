@@ -6,6 +6,8 @@ scanner.py - Wrapper ClamAV + YARA para File Hasher
 - Funciona tanto com .exe bundle (sys._MEIPASS) quanto com instalacao sistema
 """
 import os
+import re
+from functools import lru_cache
 import sys
 import shutil
 import subprocess
@@ -21,6 +23,7 @@ CLAMAV_MAX_MB = 2000
 CLAMAV_MAX_BYTES = CLAMAV_MAX_MB * 1024 * 1024
 CLAMAV_TIMEOUT_S = 600
 YARA_TIMEOUT_S = 300
+YARA_LARGE_TIMEOUT_S = 600
 
 # clamd carrega o banco uma vez e reaproveita entre arquivos; o clamscan
 # recarrega as assinaturas a cada execucao. Use HORASH_CLAMD=0 para desligar.
@@ -29,7 +32,7 @@ try:
     CLAMD_PORT = int(os.environ.get("HORASH_CLAMD_PORT", "33110"))
 except ValueError:
     CLAMD_PORT = 33110
-CLAMD_START_TIMEOUT_S = 25
+CLAMD_START_TIMEOUT_S = 60  # cold starts can exceed 25 s with a full database
 
 _clamd_lock = threading.Lock()
 _clamd_proc = None
@@ -64,7 +67,7 @@ def get_exe_dir():
 
 def find_binary(name_variants):
     """Tenta achar binario em bundle, exe_dir, PATH e locais comuns Windows"""
-    bases = [get_bundle_base(), get_exe_dir(), os.getcwd(), os.path.dirname(os.path.abspath(__file__))]
+    bases = _data_dirs()
     # dedup
     seen = []
     for b in bases:
@@ -89,15 +92,16 @@ def find_binary(name_variants):
     
     # 3. Locais comuns Windows
     common = [
-        r"C:\ClamAV\clamscan.exe",
-        r"C:\Program Files\ClamAV\clamscan.exe",
-        r"C:\Program Files\ClamAV\clamdscan.exe",
-        os.path.expandvars(r"%ProgramFiles%\ClamAV\clamscan.exe"),
-        os.path.expandvars(r"%ProgramFiles(x86)%\ClamAV\clamscan.exe"),
+        r"C:\ClamAV",
+        r"C:\Program Files\ClamAV",
+        os.path.expandvars(r"%ProgramFiles%\ClamAV"),
+        os.path.expandvars(r"%ProgramFiles(x86)%\ClamAV"),
     ]
-    for p in common:
-        if os.path.isfile(p):
-            return p
+    for folder in common:
+        for variant in name_variants:
+            path = os.path.join(folder, variant)
+            if os.path.isfile(path):
+                return path
     return None
 
 def find_clamscan():
@@ -109,15 +113,44 @@ def find_clamdscan():
 def find_clamd():
     return find_binary(["clamd.exe", "clamd"])
 
+YARA_PYTHON = "yara-python"
+YARA_SCRIPT = """import sys, yara
+rules = yara.compile(filepath=sys.argv[1])
+for match in rules.match(filepath=sys.argv[2]):
+    print(match.rule)
+"""
+
+
 def find_yara():
-    return find_binary(["yara64.exe", "yara.exe", "yara"])
+    native = find_binary(["yara64.exe", "yara.exe", "yara"])
+    if native:
+        return native
+    if not getattr(sys, "frozen", False):
+        # A pasta local yara/ também pode ser importada como namespace vazio.
+        try:
+            import yara
+            if callable(getattr(yara, "compile", None)):
+                return YARA_PYTHON
+        except (ImportError, OSError):
+            pass
+    return None
+
+
+def yara_command(engine, rules, target):
+    if engine == YARA_PYTHON:
+        return [sys.executable, "-P", "-c", YARA_SCRIPT, rules, target]
+    compiled = find_yara_compiled(rules)
+    return [engine, "-C", compiled, target] if compiled else [engine, rules, target]
+
+def _data_dirs():
+    dirs = [get_bundle_base(), os.getcwd(), os.path.dirname(os.path.abspath(__file__))]
+    if hasattr(sys, "_MEIPASS"):
+        dirs.insert(0, get_exe_dir())
+    return list(dict.fromkeys(filter(None, dirs)))
+
 
 def find_yara_rules():
-    bases = [get_bundle_base(), get_exe_dir(), os.getcwd(), os.path.dirname(os.path.abspath(__file__))]
-    seen = []
-    for b in bases:
-        if b and b not in seen:
-            seen.append(b)
+    seen = _data_dirs()
     candidates = []
     for base in seen:
         candidates.extend([
@@ -161,11 +194,7 @@ def find_yara_compiled(rules_path):
     return None
 
 def get_clamav_db_path():
-    bases = [get_bundle_base(), get_exe_dir(), os.getcwd(), os.path.dirname(os.path.abspath(__file__))]
-    seen = []
-    for b in bases:
-        if b and b not in seen:
-            seen.append(b)
+    seen = _data_dirs()
     for base in seen:
         for cand in [os.path.join(base, "clamav", "db"), os.path.join(base, "db")]:
             if os.path.isdir(cand):
@@ -215,9 +244,63 @@ def _write_clamd_config():
     try:
         with open(conf, "w", encoding="ascii", newline="\n") as fh:
             fh.write(content)
-    except OSError:
+    except (OSError, UnicodeError):
         return None
     return conf
+
+
+def _parse_version(text):
+    match = re.match(r"(?:ClamAV )?(\d+\.\d+\.\d+)(?:$|[/\s])", text.strip())
+    return match.group(1) if match else None
+
+
+def _supported_clamav(version):
+    if not version:
+        return False
+    parts = tuple(map(int, version.split(".")))
+    return parts >= (1, 5, 5) or ((1, 4, 7) <= parts < (1, 5, 0))
+
+
+@lru_cache(maxsize=16)
+def _probe_binary(path, mtime_ns, size):
+    # Stat fields invalidate the probe after an engine upgrade.
+    result = subprocess.run(
+        [path, "--version"], capture_output=True, text=True, timeout=5,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode == 0:
+        return _parse_version(result.stdout)
+    return None
+
+
+def binary_version(path):
+    if not path or path == YARA_PYTHON:
+        return None
+    try:
+        info = os.stat(path)
+        return _probe_binary(path, info.st_mtime_ns, info.st_size)
+    except (OSError, subprocess.SubprocessError, UnicodeError):
+        return None
+
+
+def _daemon_version():
+    if _clamd_proc is None or _clamd_proc.poll() is not None:
+        return None
+    try:
+        with socket.create_connection(("127.0.0.1", CLAMD_PORT), timeout=1) as conn:
+            conn.sendall(b"zVERSION\0")
+            with conn.makefile("rb") as reply:
+                line = reply.read(1)
+                while line and not line.endswith(b"\0") and len(line) < 512:
+                    chunk = reply.read(1)
+                    if not chunk:
+                        break
+                    line += chunk
+            if line.startswith(b"ClamAV ") and line.endswith(b"\0"):
+                return _parse_version(line[:-1].decode("ascii", errors="replace"))
+    except OSError:
+        pass
+    return None
 
 
 def _clamd_port_open():
@@ -260,8 +343,17 @@ def _ensure_clamd():
     if not CLAMD_ENABLED or _clamd_failed:
         return None
     with _clamd_lock:
-        if _clamd_conf and _clamd_port_open():
+        if _clamd_failed:
+            return None
+        expected = binary_version(find_clamscan())
+        if not _supported_clamav(expected):
+            return None
+        if _clamd_conf and _daemon_version() == expected:
             return _clamd_conf
+        if _clamd_port_open():
+            # Never pass file paths to an unrelated listener on the preferred port.
+            _clamd_failed = True
+            return None
         clamd = find_clamd()
         clamdscan = find_clamdscan()
         if not clamd or not clamdscan:
@@ -272,8 +364,6 @@ def _ensure_clamd():
             _clamd_failed = True
             return None
         _clamd_conf = conf
-        if _clamd_port_open():
-            return conf
         try:
             flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
             _clamd_proc = subprocess.Popen(
@@ -286,11 +376,11 @@ def _ensure_clamd():
             _clamd_failed = True
             _clamd_conf = None
             return None
-        deadline = time.time() + CLAMD_START_TIMEOUT_S
-        while time.time() < deadline:
+        deadline = time.monotonic() + CLAMD_START_TIMEOUT_S
+        while time.monotonic() < deadline:
             if _clamd_proc.poll() is not None:
                 break
-            if _clamd_port_open():
+            if _daemon_version() == expected:
                 return conf
             time.sleep(0.25)
         _stop_clamd()
@@ -375,20 +465,36 @@ def _scan_with_clamd(file_path):
     }
 
 
+def daily_db_mtime(db):
+    """Modification time of the local daily file, not the feed publication date."""
+    times = []
+    for name in ("daily.cvd", "daily.cld"):
+        try:
+            times.append(os.path.getmtime(os.path.join(db, name)))
+        except OSError:
+            continue
+    return max(times, default=None)
+
+
 def check_scanners():
     clamscan = find_clamscan()
     yara = find_yara()
     rules = find_yara_rules()
     db = get_clamav_db_path()
+    version = binary_version(clamscan)
     return {
         "clamav_path": clamscan,
-        "clamav_available": bool(clamscan),
+        "clamav_version": version,
+        "clamav_outdated": bool(version and not _supported_clamav(version)),
+        "yara_version": binary_version(yara),
+        "clamav_available": _supported_clamav(version),
         "clamav_db": db,
+        "clamav_daily_mtime": daily_db_mtime(db) if db else None,
         "yara_path": yara,
         "yara_available": bool(yara),
         "yara_rules": rules,
         "yara_rules_available": bool(rules),
-        "yara_compiled": find_yara_compiled(rules),
+        "yara_compiled": None if yara == YARA_PYTHON else find_yara_compiled(rules),
     }
 
 def scan_with_clamav(file_path):
@@ -426,6 +532,12 @@ def scan_with_clamav(file_path):
             "output": "",
             "time_ms": 0,
         }
+
+    version = binary_version(clamscan)
+    if not _supported_clamav(version):
+        reason = f"ClamAV {version or 'sem versao verificada'}: atualize o motor para 1.5.5 ou superior"
+        return {"available": False, "status": "unavailable", "infected": False,
+                "reason": reason, "error": reason}
 
     if CLAMD_ENABLED:
         daemon_result = _scan_with_clamd(file_path)
@@ -497,7 +609,69 @@ def scan_with_clamav(file_path):
             "time_ms": int((time.time() - t0) * 1000),
         }
 
-def scan_with_yara(file_path):
+def _limit_yara_memory(pid):
+    """Limit resident pages of this Windows child, not file size or virtual memory."""
+    import ctypes
+    from ctypes import wintypes
+
+    win = ctypes.WinDLL("kernel32", use_last_error=True)
+    win.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    win.OpenProcess.restype = wintypes.HANDLE
+    win.CloseHandle.argtypes = (wintypes.HANDLE,)
+    win.SetProcessWorkingSetSizeEx.argtypes = (
+        wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD)
+    handle = win.OpenProcess(0x0100, False, pid)  # PROCESS_SET_QUOTA
+    if not handle:
+        return False
+    try:
+        # QUOTA_LIMITS_HARDWS_MAX_ENABLE. Mapped file pages can be paged out.
+        return bool(win.SetProcessWorkingSetSizeEx(handle, 256 * 1024, 1024**3, 0x04))
+    finally:
+        win.CloseHandle(handle)
+
+
+_large_yara_lock = threading.Lock()
+
+
+def _run_yara(cmd, file_path, timeout=None, cancel=None):
+    try:
+        large = os.name == "nt" and os.path.getsize(file_path) > CLAMAV_MAX_BYTES
+    except OSError:
+        large = False
+    if timeout is None:
+        timeout = YARA_LARGE_TIMEOUT_S if large else YARA_TIMEOUT_S
+    if not large:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+    # Covers both the HTTP server and the native bridge, even across a reload.
+    with _large_yara_lock, subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    ) as proc:
+        try:
+            if not _limit_yara_memory(proc.pid):
+                print("[scan] Windows não aplicou o limite de memória residente do YARA")
+            deadline = time.monotonic() + timeout
+            while True:
+                if cancel is not None and cancel.is_set():
+                    raise InterruptedError("Scan cancelado")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                try:
+                    out, err = proc.communicate(timeout=remaining if cancel is None else min(.5, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    if cancel is None:
+                        raise
+        except BaseException:
+            proc.kill()
+            proc.communicate()
+            raise
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def scan_with_yara(file_path, cancel=None):
     """Retorna dict com status: clean|infected|error|unavailable."""
     yara = find_yara()
     rules = find_yara_rules()
@@ -531,16 +705,15 @@ def scan_with_yara(file_path):
                 "time_ms": int((time.time() - t0) * 1000),
             }
         hits = []
-        failures = 0
+        failures = max(0, len(yar_files) - 50)
         for rf in yar_files[:50]:
+            if cancel is not None and cancel.is_set():
+                raise InterruptedError("Scan cancelado")
             try:
-                r = subprocess.run(
-                    [yara, rf, file_path],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                )
-                if r.stdout.strip():
+                r = _run_yara(yara_command(yara, rf, file_path), file_path, 60, cancel)
+                if r.returncode:
+                    failures += 1
+                elif r.stdout.strip():
                     hits.append(r.stdout.strip())
             except Exception:
                 failures += 1
@@ -571,10 +744,9 @@ def scan_with_yara(file_path):
             "time_ms": elapsed,
         }
 
-    compiled = find_yara_compiled(rules)
-    cmd = [yara, "-C", compiled, file_path] if compiled else [yara, rules, file_path]
+    cmd = yara_command(yara, rules, file_path)
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=YARA_TIMEOUT_S)
+        result = _run_yara(cmd, file_path, cancel=cancel)
         elapsed = int((time.time() - t0) * 1000)
         output = (result.stdout or "").strip()
         if result.returncode != 0:
@@ -604,12 +776,12 @@ def scan_with_yara(file_path):
             "output": "OK",
             "time_ms": elapsed,
         }
-    except subprocess.TimeoutExpired:
+    except subprocess.TimeoutExpired as exc:
         return {
             "available": True,
             "status": "error",
             "infected": False,
-            "reason": f"timeout (>{YARA_TIMEOUT_S // 60} min)",
+            "reason": f"timeout (>{int(exc.timeout)} s)",
             "error": "Timeout YARA",
             "time_ms": int((time.time() - t0) * 1000),
         }
@@ -649,11 +821,14 @@ def _future_result(future, engine):
         }
 
 
-def scan_file(file_path):
+def scan_file(file_path, *, cancel=None):
     """Roda ClamAV + YARA em paralelo e retorna o veredito agregado."""
     with ThreadPoolExecutor(max_workers=2) as pool:
         clam_future = pool.submit(scan_with_clamav, file_path)
-        yara_future = pool.submit(scan_with_yara, file_path)
+        if cancel is None:
+            yara_future = pool.submit(scan_with_yara, file_path)
+        else:
+            yara_future = pool.submit(scan_with_yara, file_path, cancel=cancel)
         clam = _future_result(clam_future, "ClamAV")
         yara = _future_result(yara_future, "YARA")
 

@@ -52,16 +52,20 @@ Retorna o resultado de `scanner.check_scanners()`:
 {
   "clamav_path": "C:\\Users\\...\\horash\\clamav\\clamscan.exe",
   "clamav_available": true,
+  "clamav_version": "1.5.5",
+  "clamav_outdated": false,
+  "clamav_daily_mtime": null,
   "clamav_db": "C:\\Users\\...\\horash\\clamav\\db",
   "yara_path": "C:\\Users\\...\\horash\\yara\\yara64.exe",
   "yara_available": true,
+  "yara_version": "4.6.0",
   "yara_rules": "C:\\Users\\...\\horash\\yara\\rules\\full.yar",
   "yara_rules_available": true,
   "yara_compiled": "C:\\Users\\...\\horash\\yara\\rules\\full.yarc"
 }
 ```
 
-Caminhos ausentes voltam como `null`; os booleanos indicam disponibilidade.
+Caminhos e versões ausentes voltam como `null`. Um ClamAV abaixo do mínimo define `clamav_outdated` e fica indisponível. A data de modificação de daily usa segundos Unix.
 
 ```ps1
 curl.exe http://127.0.0.1:8765/health/scan
@@ -105,6 +109,8 @@ Sucesso (`200`):
     "type-unsupported": 12
   },
   "results": {},
+  "conflict": false,
+  "date": null,
   "url": "https://www.virustotal.com/gui/file/<sha256>",
   "time_ms": 12000,
   "method": "playwright"
@@ -115,7 +121,7 @@ Sucesso (`200`):
 - `502`: não conseguiu extrair stats (Cloudflare, timeout, DOM mudou, arquivo não encontrado).
 - `500`: exceção inesperada.
 
-Em falha, o corpo pode vir com `available: false`, `error` e, no caso de bloqueio do site, `cloudflare: true`.
+Em falha, o corpo pode vir com `available: false`, `error` e, no caso de bloqueio do site, `rate_limited: true` e `retry_after` em segundos. O campo `date` contém a data da análise em segundos Unix ou `null` quando ausente. A resposta de sucesso mantém o resumo original. `conflict` sinaliza capturas divergentes ou inconsistentes. Sem detalhes, a interface exige scan local quando o tamanho permite.
 
 ## POST /scan
 
@@ -188,6 +194,7 @@ curl.exe -X POST `
 | `400` | hash inválido, corpo vazio, `Content-Length` inválido ou upload truncado. |
 | `403` | `Host`/`Origin` não local ou `Sec-Fetch-Site` cross-site/same-site. |
 | `404` | `POST` em rota desconhecida. |
+| `408` | upload sem atividade por 60 segundos. |
 | `413` | corpo acima de 10 GiB. |
 | `503` | já há 3 scans simultâneos; tente novamente. |
 | `507` | espaço insuficiente em `%TEMP%` para o arquivo. |

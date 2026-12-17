@@ -3,7 +3,10 @@
 vt_scrape.py - Scrape VirusTotal GUI sem API via Playwright headless + network interception
 Bypassa CORS, extrai stats X/Y
 """
-import re, time, json, asyncio
+import asyncio
+import json
+import re
+import time
 
 try:
     from playwright.sync_api import sync_playwright
@@ -35,9 +38,11 @@ def _count_results(results):
     for value in (results or {}).values():
         if not isinstance(value, dict):
             continue
-        category = value.get("category") or "undetected"
-        if category not in counts:
-            category = "type-unsupported" if "unable" in (value.get("result") or "").lower() else "undetected"
+        category = value.get("category")
+        if not isinstance(category, str) or category not in counts:
+            if "unable" not in str(value.get("result")).lower():
+                continue
+            category = "type-unsupported"
         counts[category] += 1
     return counts
 
@@ -48,46 +53,44 @@ def _stats_from_results(results):
 
 def _stats_consistent(stats, results):
     """True quando o resumo do VT bate com os detalhes por engine."""
-    if not results:
+    if not results or any(not isinstance(v, dict) or v.get("category") not in STAT_KEYS for v in results.values()):
         return False
     return _normalize_stats(stats) == _stats_from_results(results)
 
 
-def _select_capture(candidates):
-    """
-    Escolhe/combina capturas do VT.
-
-    O GUI faz varias chamadas e nem sempre stats e results vem do mesmo
-    snapshot. Misturar os dois gera o bug "3 maliciosos no resumo, 1 motivo".
-    Preferimos o conjunto de results mais completo/consistente e recalculamos
-    as estatisticas a partir dele.
-    """
+def _best_capture(candidates):
+    """Preserva o resumo original. Evidência de detecção tem precedência."""
     if not candidates:
-        return None, {}
-
-    with_results = [c for c in candidates if c.get("results")]
-    if not with_results:
-        best = max(candidates, key=lambda c: c.get("order", 0))
-        return _normalize_stats(best.get("stats")), {}
+        return None
 
     def score(candidate):
-        results = candidate["results"]
+        stats = _normalize_stats(candidate.get("stats"))
+        results = candidate.get("results") or {}
+        details = _count_results(results)
         return (
-            1 if _stats_consistent(candidate.get("stats"), results) else 0,
+            bool(stats["malicious"] + stats["suspicious"]),
+            bool(details["malicious"] + details["suspicious"]),
+            _stats_consistent(stats, results),
             len(results),
             candidate.get("order", 0),
         )
 
-    best = max(with_results, key=score)
-    merged = {}
-    # Ordena do pior para o melhor; o melhor sobrescreve engines repetidos.
-    for candidate in sorted(with_results, key=score):
-        merged.update(candidate["results"])
+    return max(candidates, key=score)
 
-    if len(merged) >= 10:
-        return _stats_from_results(merged), merged
-    # Conjunto pequeno/parcial: mantem o resumo, mas devolve todos os motivos capturados.
-    return _normalize_stats(best.get("stats")), merged
+
+def _select_capture(candidates):
+    best = _best_capture(candidates)
+    if not best:
+        return None, {}
+    return _normalize_stats(best["stats"]), best.get("results") or {}
+
+
+def _has_conflict(candidates, stats):
+    return any(
+        c.get("invalid", False) or _normalize_stats(c["stats"]) != stats
+        or (c["results"] and not _stats_consistent(c["stats"], c["results"]))
+        for c in candidates
+    )
 
 
 def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
@@ -102,22 +105,23 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
     blocked = {"status": None, "retry_after": None}
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=headless, args=["--no-sandbox","--disable-blink-features=AutomationControlled","--disable-dev-shm-usage"])
-            context = browser.new_context(
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-                viewport={"width":1280,"height":900}, locale="en-US",
-            )
-            context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+            browser = p.chromium.launch(headless=headless, chromium_sandbox=True)
+            context = browser.new_context(viewport={"width": 1280, "height": 900}, locale="en-US")
             page = context.new_page()
             page.set_default_timeout(timeout_ms)
 
-            def remember(stats, results=None):
+            def remember(stats, results=None, date=None):
                 """Guarda stats e results juntos para nao misturar snapshots."""
                 if not isinstance(stats, dict) or "malicious" not in stats:
                     return
                 captured["candidates"].append({
+                    "invalid": any(
+                        key not in STAT_KEYS or type(value) is not int or value < 0
+                        for key, value in stats.items()
+                    ),
                     "stats": _normalize_stats(stats),
                     "results": results if isinstance(results, dict) else {},
+                    "date": date if type(date) is int else None,
                     "order": len(captured["candidates"]),
                 })
 
@@ -145,7 +149,9 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
                                 attrs = data.get("attributes", data) if isinstance(data, dict) else {}
                                 stats = attrs.get("last_analysis_stats") or j.get("last_analysis_stats")
                                 results = attrs.get("last_analysis_results") or j.get("last_analysis_results") or {}
-                                remember(stats, results)
+                                remember(stats, results, attrs.get("last_analysis_date"))
+                                if stats:
+                                    return
                         except Exception:
                             pass
                         try:
@@ -173,19 +179,21 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
                     retry = int(resp.headers.get("retry-after") or 60)
                 except Exception:
                     pass
-                if resp.status == 429 or "RecaptchaRequiredError" in html or "Cloudflare" in html or "captcha" in html.lower():
+                if resp.status in (403, 429) or "RecaptchaRequiredError" in html or "Cloudflare" in html or "captcha" in html.lower():
                     return {"error": f"VT bloqueou a consulta (HTTP {resp.status}). Aguarde ~{retry}s ou use API key.", "available": False, "rate_limited": True, "retry_after": retry}
 
             # Espera até capturar results por engine; stats isolado pode vir de outro snapshot.
             for _ in range(12):  # 12*1.2s = ~14s + navegação
-                if any(len(c["results"]) >= 10 for c in captured["candidates"]):
+                if blocked["status"] or any(len(c["results"]) >= 10 for c in captured["candidates"]):
                     break
                 # checa texto na página como fallback
                 try:
                     txt = page.evaluate("() => document.body.innerText.slice(0,8000)")
-                    if "No security vendors" in txt:
+                    if "No security vendors" in txt and "/" not in txt:
                         m = re.search(r'(\d+)\s*security vendors', txt, re.I)
-                        total = int(m.group(1)) if m else 72
+                        if not m:
+                            break
+                        total = int(m.group(1))
                         remember({"malicious":0,"undetected":total,"harmless":0,"suspicious":0,"timeout":0})
                         break
                     m = re.search(r'(\d+)\s*/\s*(\d+)', txt)
@@ -215,9 +223,15 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
                     pass
 
             elapsed = int((time.time()-start)*1000)
-            stats, results = _select_capture(captured["candidates"])
-            if stats is not None:
-                return {"available": True, "stats": stats, "results": results, "url": url, "time_ms": elapsed, "method": "playwright"}
+            best = _best_capture(captured["candidates"])
+            if best:
+                stats = best["stats"]
+                results = best["results"]
+                return {
+                    "available": True, "stats": stats, "results": results, "date": best["date"],
+                    "conflict": _has_conflict(captured["candidates"], stats),
+                    "url": url, "time_ms": elapsed, "method": "playwright",
+                }
             if blocked["status"]:
                 retry = blocked["retry_after"] or 60
                 return {"error": f"VT bloqueou a consulta (HTTP {blocked['status']}). Aguarde ~{retry}s ou use API key.", "available": False, "rate_limited": True, "retry_after": retry, "time_ms": elapsed}
@@ -234,7 +248,7 @@ def scrape_vt(hash_str: str, timeout_ms: int = 18000, headless: bool = True):
     except Exception as e:
         elapsed = int((time.time()-start)*1000)
         msg=str(e)
-        if "Timeout" in msg: msg="Timeout VT (18s) - lento ou Cloudflare"
+        if "Timeout" in msg: msg=f"Timeout VT ({timeout_ms / 1000:g}s) - lento ou Cloudflare"
         return {"error": msg, "available": False, "time_ms": elapsed}
     finally:
         try:
